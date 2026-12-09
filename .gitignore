@@ -1,0 +1,19 @@
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Go binaries and test output
+/bin/
+/dist/
+/compute
+/platform
+/task
+*.test
+/coverage.out
+
+# Python runtime artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
