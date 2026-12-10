@@ -1,0 +1,201 @@
+openapi: 3.0.3
+info:
+  title: OpenGMP-Next Platform Authentication API
+  version: 1.0.0
+security:
+  - sessionCookie: []
+paths:
+  /api/v1/auth/login:
+    get:
+      operationId: startLogin
+      security: []
+      responses:
+        '302':
+          description: 跳转到门户。设置短期浏览器绑定 Cookie。
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/callback:
+    get:
+      operationId: finishLogin
+      security: []
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          schema:
+            type: string
+          description: 门户授权成功时使用。
+        - name: error
+          in: query
+          schema:
+            type: string
+          description: 门户授权失败时使用。
+      responses:
+        '302':
+          description: 设置会话 Cookie 并重定向到当前用户接口。
+          headers:
+            Location:
+              schema:
+                type: string
+                example: /api/v1/users/me
+        '400':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          description: 平台公开访问的 Origin。
+          schema:
+            type: string
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          description: 当前会话从当前用户接口取得的 CSRF Token。
+          schema:
+            type: string
+      responses:
+        '204':
+          description: 本地会话销毁并清除会话 Cookie。
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/users/me:
+    get:
+      operationId: getCurrentUser
+      responses:
+        '200':
+          description: 当前用户。
+          headers:
+            X-CSRF-Token:
+              description: 当前会话的 CSRF Token，用于同源写操作。
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentUser'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: 服务存活。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /readyz:
+    get:
+      operationId: readiness
+      security: []
+      responses:
+        '200':
+          description: PostgreSQL 用户表和 Redis 就绪。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: ogmp_session
+      description: 默认会话 Cookie 名称，可通过 AUTH_COOKIE_NAME 配置。
+  responses:
+    Error:
+      description: 请求失败，返回稳定的错误码。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: 请求过于频繁。
+      headers:
+        Retry-After:
+          description: 本地登录限流的建议等待秒数。
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, ready]
+    CurrentUser:
+      type: object
+      required: [id, username, display_name, email, email_verified, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+          nullable: true
+        display_name:
+          type: string
+          nullable: true
+        email:
+          type: string
+          format: email
+          nullable: true
+        email_verified:
+          type: boolean
+          nullable: true
+        role:
+          type: string
+          enum: [user, admin]
