@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: OpenGMP-Next Platform Authentication API
+  title: OpenGMP-Next Platform API
   version: 1.0.0
 security:
   - sessionCookie: []
@@ -113,6 +113,153 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/projects:
+    post:
+      operationId: createProject
+      summary: 创建当前用户的项目
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProject'
+            example:
+              name: 流域水文模拟研究
+              description: 研究不同降雨条件下的流域径流变化
+              type: harness
+      responses:
+        '201':
+          $ref: '#/components/responses/ProjectMetadata'
+        '400':
+          $ref: '#/components/responses/ProjectBadRequest'
+        '401':
+          $ref: '#/components/responses/ProjectUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProjectForbidden'
+        '500':
+          $ref: '#/components/responses/ProjectInternalError'
+        '503':
+          $ref: '#/components/responses/ProjectUnavailable'
+    get:
+      operationId: listProjects
+      summary: 查询当前用户的未删除项目
+      description: 按 updated_at 和 id 降序排序。total 为筛选后分页前的计数。未知或重复查询参数返回 400。
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            format: int64
+            default: 0
+            minimum: 0
+        - name: type
+          in: query
+          schema:
+            $ref: '#/components/schemas/ProjectType'
+      responses:
+        '200':
+          description: 当前页项目及匹配总数。空页的 items 是空数组。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPage'
+              example: {items: [], total: 0, limit: 20, offset: 0}
+        '400':
+          $ref: '#/components/responses/ProjectBadRequest'
+        '401':
+          $ref: '#/components/responses/ProjectUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProjectForbidden'
+        '500':
+          $ref: '#/components/responses/ProjectInternalError'
+        '503':
+          $ref: '#/components/responses/ProjectUnavailable'
+  /api/v1/projects/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: 带连字符的项目 UUID。
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getProject
+      summary: 查询指定项目元信息
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectMetadata'
+        '400':
+          $ref: '#/components/responses/ProjectBadRequest'
+        '401':
+          $ref: '#/components/responses/ProjectUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProjectForbidden'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/ProjectInternalError'
+        '503':
+          $ref: '#/components/responses/ProjectUnavailable'
+    patch:
+      operationId: updateProject
+      summary: 修改指定项目的名称及描述
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProject'
+            example: {description: ''}
+      responses:
+        '200':
+          $ref: '#/components/responses/ProjectMetadata'
+        '400':
+          $ref: '#/components/responses/ProjectBadRequest'
+        '401':
+          $ref: '#/components/responses/ProjectUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProjectForbidden'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/ProjectInternalError'
+        '503':
+          $ref: '#/components/responses/ProjectUnavailable'
+    delete:
+      operationId: deleteProject
+      summary: 软删除指定项目
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204':
+          description: 项目已软删除，响应无内容。
+        '400':
+          $ref: '#/components/responses/ProjectBadRequest'
+        '401':
+          $ref: '#/components/responses/ProjectUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProjectForbidden'
+        '404':
+          $ref: '#/components/responses/ProjectNotFound'
+        '500':
+          $ref: '#/components/responses/ProjectInternalError'
+        '503':
+          $ref: '#/components/responses/ProjectUnavailable'
   /healthz:
     get:
       operationId: health
@@ -130,7 +277,7 @@ paths:
       security: []
       responses:
         '200':
-          description: PostgreSQL 用户表和 Redis 就绪。
+          description: PostgreSQL 用户表、项目表和 Redis 就绪。
           content:
             application/json:
               schema:
@@ -144,7 +291,77 @@ components:
       in: cookie
       name: ogmp_session
       description: 默认会话 Cookie 名称，可通过 AUTH_COOKIE_NAME 配置。
+  parameters:
+    ProjectOrigin:
+      name: Origin
+      in: header
+      required: true
+      description: 平台公开访问的 Origin。
+      schema:
+        type: string
+    ProjectCSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: 从 GET /api/v1/users/me 响应头取得的当前会话令牌。
+      schema:
+        type: string
   responses:
+    ProjectMetadata:
+      description: 项目基础元信息。时间戳使用 UTC。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Project'
+          example:
+            id: de305d54-75b4-431b-adb2-eb6b9e546014
+            name: 流域水文模拟研究
+            description: 研究不同降雨条件下的流域径流变化
+            type: harness
+            created_at: '2026-12-10T08:00:00Z'
+            updated_at: '2026-12-10T08:00:00Z'
+    ProjectBadRequest:
+      description: invalid_project_request 表示请求体无效。invalid_project_parameters 表示字段内容、UUID 或分页参数无效。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: invalid_project_parameters}
+    ProjectUnauthorized:
+      description: authentication_required 表示会话缺失或失效。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: authentication_required}
+    ProjectForbidden:
+      description: user_disabled 表示账号已禁用。csrf_rejected 表示写操作的 Origin 或 CSRF 校验失败。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: csrf_rejected}
+    ProjectNotFound:
+      description: project_not_found 表示项目不存在、已删除或属于其他用户。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: project_not_found}
+    ProjectInternalError:
+      description: internal_error 或 database_error 表示服务内部异常。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: database_error}
+    ProjectUnavailable:
+      description: session_store_unavailable 或 database_unavailable 表示 Redis 或 PostgreSQL 不可用。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: database_unavailable}
     Error:
       description: 请求失败，返回稳定的错误码。
       content:
@@ -199,3 +416,79 @@ components:
         role:
           type: string
           enum: [user, admin]
+    ProjectType:
+      type: string
+      enum: [harness, gee]
+      description: harness 为智能体建模项目，gee 为 GEE 风格混合工作流项目。创建后类型不可修改。
+    ProjectName:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: 去除首尾空白后按 Unicode 字符计数。
+    ProjectDescription:
+      type: string
+      maxLength: 4096
+      description: 按 Unicode 字符计数，允许空字符串。
+    Project:
+      type: object
+      required: [id, name, description, type, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          $ref: '#/components/schemas/ProjectDescription'
+        type:
+          $ref: '#/components/schemas/ProjectType'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateProject:
+      type: object
+      description: 单个 JSON 对象，最大 64 KiB。字段不得重复。
+      required: [name, type]
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          type: string
+          maxLength: 4096
+          default: ''
+        type:
+          $ref: '#/components/schemas/ProjectType'
+    UpdateProject:
+      type: object
+      description: 单个 JSON 对象，最大 64 KiB。字段不得重复，省略的字段保持原值。
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/ProjectName'
+        description:
+          $ref: '#/components/schemas/ProjectDescription'
+    ProjectPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0

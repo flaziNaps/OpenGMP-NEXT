@@ -1,4 +1,4 @@
-// Package auth 负责登录、会话与访问检查。本文件把各个网址连接到实际的处理过程。
+// Package auth 负责门户登录、平台会话及 HTTP 请求的身份校验。
 package auth
 
 import (
@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/oauth2"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/project"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
 )
 
@@ -33,14 +35,16 @@ type handler struct {
 	oidc  *Client
 	users *user.Service
 	repo  *user.Repository
+	pool  *pgxpool.Pool
 	redis *redis.Client
 	log   *slog.Logger
 }
 
-// Router 把请求方法和网址交给对应的处理函数，并在处理前统一检查身份。
+// Router 注册 Platform 的 HTTP 路由，并统一校验受保护请求的身份。
+// 认证和项目路由共用传入的 PostgreSQL 连接池。
 func Router(cfg config.Config, client *Client, pool *pgxpool.Pool, rdb *redis.Client, logger *slog.Logger) *gin.Engine {
 	repo := user.NewRepository(pool)
-	h := &handler{cfg: cfg, oidc: client, users: user.NewService(repo), repo: repo, redis: rdb, log: logger}
+	h := &handler{cfg: cfg, oidc: client, users: user.NewService(repo), repo: repo, pool: pool, redis: rdb, log: logger}
 	router := gin.New()
 	// 限流使用直接连接的来源地址，防止有人伪造请求头来冒充其他来源。
 	_ = router.SetTrustedProxies(nil)
@@ -61,20 +65,43 @@ func Router(cfg config.Config, client *Client, pool *pgxpool.Pool, rdb *redis.Cl
 	router.GET(config.CallbackPath, h.callback)
 	router.GET(mePath, h.me)
 	router.POST("/api/v1/auth/logout", h.logout)
+	project.Register(router.Group("/api/v1/projects"), pool, h.projectEndpoint)
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	router.GET("/readyz", h.ready)
 	return router
 }
 
-// ready 检查 PostgreSQL 的用户表和 Redis 是否可用，供部署工具判断能否开始分发流量。
+// ready 检查 PostgreSQL 迁移和 Redis 是否可用，供部署工具判断能否开始分发流量。
 func (h *handler) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
-	if h.repo.Ready(ctx) != nil || h.redis.Ping(ctx).Err() != nil {
+	if h.repo.Ready(ctx) != nil || project.Ready(ctx, h.pool) != nil || h.redis.Ping(ctx).Err() != nil {
 		h.fail(c, http.StatusServiceUnavailable, "not_ready")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ready"})
+}
+
+// projectEndpoint 将已验证的本地用户编号和平台错误处理提供给项目模块。
+func (h *handler) projectEndpoint(endpoint func(*gin.Context, string) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		u, ok := CurrentUser(c)
+		if !ok {
+			h.fail(c, http.StatusUnauthorized, "authentication_required")
+			return
+		}
+		switch err := endpoint(c, u.ID); {
+		case err == nil:
+		case errors.Is(err, project.ErrInvalidRequest):
+			h.fail(c, http.StatusBadRequest, "invalid_project_request")
+		case errors.Is(err, project.ErrInvalidParameters):
+			h.fail(c, http.StatusBadRequest, "invalid_project_parameters")
+		case errors.Is(err, pgx.ErrNoRows):
+			h.fail(c, http.StatusNotFound, "project_not_found")
+		default:
+			h.databaseFailure(c, err)
+		}
+	}
 }
 
 // login 创建一次临时登录记录，再请浏览器跳转到 OpenGMS。

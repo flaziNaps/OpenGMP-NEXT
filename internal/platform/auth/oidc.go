@@ -184,6 +184,7 @@ type keyVerification struct {
 	err  error
 }
 
+// VerifySignature 保留公钥校验的原始错误，供换码流程识别门户故障。
 func (v *keyVerification) VerifySignature(ctx context.Context, raw string) ([]byte, error) {
 	payload, err := v.keys.VerifySignature(ctx, raw)
 	v.err = err
@@ -193,6 +194,7 @@ func (v *keyVerification) VerifySignature(ctx context.Context, raw string) ([]by
 // portalTransport 控制与门户通信时允许读取的响应大小，并识别限流、超时和不可用。
 type portalTransport struct{}
 
+// RoundTrip 在交付门户响应前限制响应体大小，并归类可识别的门户故障。
 func (portalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err != nil {

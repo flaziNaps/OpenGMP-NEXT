@@ -15,6 +15,8 @@ import (
 
 // PortalIssuer 是用于确认身份提供方来源的地址。平台信任已登记的 OpenGMS 地址。
 const PortalIssuer = "https://geomodeling.njnu.edu.cn/ogms-api/oidc"
+
+// CallbackPath 是门户授权回调的路由路径，配置的回调 URL 必须使用该路径。
 const CallbackPath = "/api/v1/auth/callback"
 
 // Config 汇总服务监听地址、外部连接、门户登录和会话设置。

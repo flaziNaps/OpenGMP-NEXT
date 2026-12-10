@@ -1,4 +1,4 @@
-// Package user 管理平台本地账号。repository.go 负责从 PostgreSQL 读取和保存资料。
+// Package user 管理平台本地账号及其与门户身份的映射。
 package user
 
 import (
@@ -7,15 +7,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Role 决定账号拥有什么权限，Status 决定账号目前是否能使用平台。
+// Role 表示由平台维护的账号角色。
 type Role string
+
+// Status 表示本地账号是否可用于建立或继续使用平台会话。
 type Status string
 
 const (
-	RoleUser  Role   = "user"
-	RoleAdmin Role   = "admin"
-	Active    Status = "active"
-	Disabled  Status = "disabled"
+	// RoleUser 是新建本地账号的默认角色。
+	RoleUser Role = "user"
+	// RoleAdmin 是平台管理员角色。
+	RoleAdmin Role = "admin"
+	// Active 表示账号可以使用平台会话。
+	Active Status = "active"
+	// Disabled 表示账号的登录和已有会话均会被拒绝。
+	Disabled Status = "disabled"
 )
 
 // Profile 保存门户提供的资料。缺失值在数据库中为空，在接口中返回 null。
@@ -47,6 +53,7 @@ type Repository struct {
 	pool *pgxpool.Pool
 }
 
+// NewRepository 使用 Platform 管理的 PostgreSQL 连接池创建用户数据访问对象。
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
@@ -90,6 +97,7 @@ func (r *Repository) RecordLogin(ctx context.Context, id string) (bool, error) {
 	return result.RowsAffected() == 1, err
 }
 
+// Ready 检查当前数据库连接能否访问用户表及服务所需的字段。
 func (r *Repository) Ready(ctx context.Context) error {
 	// 让数据库检查用户表和所需字段。LIMIT 0 表示只做结构检查，无需返回实际用户资料。
 	_, err := r.pool.Exec(ctx, `SELECT id, issuer, subject, legacy_user_id, username,

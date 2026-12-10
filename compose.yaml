@@ -1,6 +1,7 @@
 name: opengmp-next
 
 services:
+  # 本地 PostgreSQL 仅通过回环地址开放，数据随命名卷保留。
   postgres:
     image: postgres:17
     restart: unless-stopped
@@ -24,6 +25,7 @@ services:
       timeout: 5s
       retries: 10
 
+  # 本地 Redis 使用密码保护会话数据，并通过 AOF 保存写入。
   redis:
     image: redis:8
     restart: unless-stopped

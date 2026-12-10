@@ -1,10 +1,10 @@
-package auth
+package platform_test
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,12 +20,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/oauth2"
+)
+
+const (
+	loginPath        = "/api/v1/auth/login"
+	mePath           = "/api/v1/users/me"
+	csrfHeader       = "X-CSRF-Token"
+	sessionPrefix    = "auth:session:"
+	statePrefix      = "auth:oidc:state:"
+	mockClientID     = "platform-test-client"
+	mockClientSecret = "mock-platform-secret"
 )
 
 type response struct {
@@ -113,10 +125,7 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 		t.Fatal("invalid TEST_DATABASE_URL")
 	}
 	t.Cleanup(admin.Close)
-	suffix, err := randomID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	suffix := oauth2.GenerateVerifier()
 	schema := pgx.Identifier{"test_auth_" + suffix}.Sanitize()
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create isolated PostgreSQL test schema: %v", err)
@@ -138,12 +147,14 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "000001_create_users.up.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, string(migration)); err != nil {
-		t.Fatalf("apply user migration: %v", err)
+	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql"} {
+		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+			t.Fatalf("apply migration %s: %v", name, err)
+		}
 	}
 	rdb := redis.NewClient(&redis.Options{
 		Addr: addr, Password: os.Getenv("TEST_REDIS_PASSWORD"), ContextTimeoutEnabled: true,
@@ -157,10 +168,9 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 }
 
 type testApp struct {
-	server   *httptest.Server
-	cfg      config.Config
-	logs     *lockedBuffer
-	sessions handler
+	server *httptest.Server
+	cfg    config.Config
+	logs   *lockedBuffer
 }
 
 type lockedBuffer struct {
@@ -182,24 +192,33 @@ func (b *lockedBuffer) String() string {
 
 func startApp(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, loginLimit int64) testApp {
 	t.Helper()
+	return startAppWithPortal(t, pool, rdb, mockPortal(t), loginLimit, true)
+}
+
+// startAppWithPortal 将本地 Mock 门户接入与 Platform 服务相同的发现流程和路由。
+func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, portal *httptest.Server, loginLimit int64, pkce bool) testApp {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	server := httptest.NewUnstartedServer(nil)
+	t.Cleanup(server.Close)
 	origin := "http://" + server.Listener.Addr().String()
 	cfg := config.Config{
 		Origin: origin, CookieName: "ogmp_session", LoginLimit: loginLimit,
 		StateTTL: 5 * time.Minute, SessionTTL: time.Hour,
+		Issuer: portal.URL, RedirectURL: origin + config.CallbackPath,
+		ClientID: mockClientID, ClientSecret: mockClientSecret, PKCE: pkce,
 	}
-	client := testClient(origin + config.CallbackPath)
+	client, err := auth.Discover(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("discover mock OIDC portal: %v", err)
+	}
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	router := Router(cfg, client, pool, rdb, logger)
-	router.GET("/api/v1/test-admin", RequireRole(user.RoleAdmin), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router := auth.Router(cfg, client, pool, rdb, logger)
+	router.GET("/api/v1/test-admin", auth.RequireRole(user.RoleAdmin), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	server.Config.Handler = router
 	server.Start()
-	t.Cleanup(server.Close)
-	users := user.NewService(user.NewRepository(pool))
-	return testApp{server: server, cfg: cfg, logs: logs,
-		sessions: handler{cfg: cfg, users: users, redis: rdb, log: logger}}
+	return testApp{server: server, cfg: cfg, logs: logs}
 }
 
 func (app testApp) begin(t testing.TB, b *http.Client, suffix string) string {
@@ -213,32 +232,9 @@ func (app testApp) begin(t testing.TB, b *http.Client, suffix string) string {
 	return location(t, r).String()
 }
 
-func testIdentity() user.Identity {
-	name, email := "test-user", "test-user@example.test"
-	return user.Identity{Issuer: config.PortalIssuer, Subject: "test-user",
-		Profile: user.Profile{Username: &name, Email: &email}}
-}
-
-func (app testApp) createSession(t testing.TB, b *http.Client) response {
-	t.Helper()
-	// 直接测试门户身份核验之后的本地会话步骤，这个过程不需要向 OpenGMS 发请求。
-	request := httptest.NewRequest(http.MethodGet, app.server.URL+config.CallbackPath, nil)
-	for _, cookie := range b.Jar.Cookies(request.URL) {
-		request.AddCookie(cookie)
-	}
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = request
-	u, err := app.sessions.users.SyncIdentity(request.Context(), testIdentity())
-	if err != nil {
-		app.sessions.userFailure(c, err)
-	} else {
-		app.sessions.establishSession(c, u)
-	}
-	r := w.Result()
-	defer r.Body.Close()
-	b.Jar.SetCookies(request.URL, r.Cookies())
-	return response{r.StatusCode, r.Header, r.Cookies(), w.Body.Bytes()}
+func validToken(value string) bool {
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return err == nil && len(decoded) == 32
 }
 
 func cookieNamed(t testing.TB, r response, name string) *http.Cookie {
@@ -261,7 +257,7 @@ func TestIntegrationLoginSessionAndLogout(t *testing.T) {
 	requireStatus(t, request(t, b, http.MethodGet, app.server.URL+"/healthz", nil, nil), http.StatusOK)
 	requireStatus(t, request(t, b, http.MethodGet, app.server.URL+"/readyz", nil, nil), http.StatusOK)
 	requireStatus(t, request(t, b, http.MethodGet, app.server.URL+mePath, nil, nil), http.StatusUnauthorized)
-	r := app.createSession(t, b)
+	r := app.login(t, b, "test-user")
 	requireStatus(t, r, http.StatusFound)
 	if location(t, r).String() != mePath {
 		t.Fatal("wrong login landing page")
@@ -286,7 +282,7 @@ func TestIntegrationLoginSessionAndLogout(t *testing.T) {
 	if err != nil || remaining <= 0 || remaining > app.cfg.SessionTTL {
 		t.Fatalf("unexpected session TTL: %v, %v", remaining, err)
 	}
-	r = app.createSession(t, b)
+	r = app.login(t, b, "test-user")
 	requireStatus(t, r, http.StatusFound)
 	second := cookieNamed(t, r, app.cfg.CookieName)
 	if first.Value == second.Value {
@@ -296,13 +292,13 @@ func TestIntegrationLoginSessionAndLogout(t *testing.T) {
 	me = request(t, b, http.MethodGet, app.server.URL+mePath, nil, nil)
 	requireStatus(t, me, http.StatusOK)
 	csrf := me.header.Get(csrfHeader)
-	if !validID(csrf) {
+	if !validToken(csrf) {
 		t.Fatal("missing session CSRF token")
 	}
 	logoutURL := app.server.URL + "/api/v1/auth/logout"
 	for _, headers := range []http.Header{
 		nil, {"Origin": {app.cfg.Origin}}, {"Origin": {"https://other.example.test"}, csrfHeader: {csrf}},
-		{"Origin": {app.cfg.Origin}, csrfHeader: {newTransaction().Verifier}},
+		{"Origin": {app.cfg.Origin}, csrfHeader: {oauth2.GenerateVerifier()}},
 	} {
 		requireStatus(t, request(t, b, http.MethodPost, logoutURL, headers, nil), http.StatusForbidden)
 	}
@@ -338,10 +334,10 @@ func TestIntegrationLoginState(t *testing.T) {
 	}
 	state := consentURL.Query().Get("state")
 	callback := callbackURL + "?error=access_denied&state=" + state
-	wrongState := callbackURL + "?error=access_denied&state=" + newTransaction().Verifier
+	wrongState := callbackURL + "?error=access_denied&state=" + oauth2.GenerateVerifier()
 	requireStatus(t, request(t, b, http.MethodGet, wrongState, nil, nil), http.StatusBadRequest)
 	requireStatus(t, request(t, browser(t), http.MethodGet, callback, nil, nil), http.StatusBadRequest)
-	wrongBrowser := &http.Cookie{Name: callbackCookiePrefix + state, Value: newTransaction().Verifier}
+	wrongBrowser := &http.Cookie{Name: "ogmp_oidc_" + state, Value: oauth2.GenerateVerifier()}
 	requireStatus(t, request(t, noRedirect(), http.MethodGet, callback, nil, nil, wrongBrowser), http.StatusBadRequest)
 
 	callbackTarget, err := url.Parse(callback)
@@ -414,7 +410,7 @@ func TestIntegrationConcurrentIdentityAndDisable(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range browsers {
 		browsers[i] = browser(t)
-		wg.Go(func() { requireStatus(t, app.createSession(t, browsers[i]), http.StatusFound) })
+		wg.Go(func() { requireStatus(t, app.login(t, browsers[i], "test-user"), http.StatusFound) })
 	}
 	wg.Wait()
 	var count int
@@ -426,12 +422,7 @@ func TestIntegrationConcurrentIdentityAndDisable(t *testing.T) {
 		role != "user" || status != "active" {
 		t.Fatalf("wrong first login defaults: %v", err)
 	}
-	other := testIdentity()
-	other.Subject = "another-opaque-subject"
-	other.Username = nil
-	if _, err := app.sessions.users.SyncIdentity(ctx, other); err != nil {
-		t.Fatal(err)
-	}
+	requireStatus(t, app.login(t, browser(t), "another-opaque-subject"), http.StatusFound)
 	var secondID string
 	var legacy, username *string
 	if err := pool.QueryRow(ctx, "SELECT id::text, legacy_user_id, username FROM users WHERE subject = 'another-opaque-subject'").
@@ -446,18 +437,12 @@ func TestIntegrationConcurrentIdentityAndDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireStatus(t, request(t, browsers[0], http.MethodGet, app.server.URL+mePath, nil, nil), http.StatusForbidden)
-	r := app.createSession(t, browsers[0])
+	r := app.login(t, browsers[0], "test-user-updated")
 	requireStatus(t, r, http.StatusForbidden)
 	for _, c := range r.cookies {
 		if c.Name == app.cfg.CookieName {
 			t.Fatal("disabled login set a session cookie")
 		}
-	}
-	updatedName := "Updated portal display name"
-	updated := testIdentity()
-	updated.DisplayName = &updatedName
-	if _, err := app.sessions.users.SyncIdentity(ctx, updated); !errors.Is(err, user.ErrDisabled) {
-		t.Fatalf("disabled identity sync returned %v", err)
 	}
 	var displayName string
 	var after time.Time
@@ -474,7 +459,7 @@ func TestIntegrationSessionExpiryAndInfrastructureFailure(t *testing.T) {
 	app := startApp(t, pool, rdb, 10000)
 	ctx := context.Background()
 	b := browser(t)
-	r := app.createSession(t, b)
+	r := app.login(t, b, "test-user")
 	requireStatus(t, r, http.StatusFound)
 	first := cookieNamed(t, r, app.cfg.CookieName)
 	if err := rdb.PExpire(ctx, sessionPrefix+first.Value, time.Millisecond).Err(); err != nil {
@@ -482,7 +467,7 @@ func TestIntegrationSessionExpiryAndInfrastructureFailure(t *testing.T) {
 	}
 	waitForExpiry(t, rdb, sessionPrefix+first.Value)
 	requireStatus(t, request(t, noRedirect(), http.MethodGet, app.server.URL+mePath, nil, nil, first), http.StatusUnauthorized)
-	r = app.createSession(t, b)
+	r = app.login(t, b, "test-user")
 	requireStatus(t, r, http.StatusFound)
 	if _, err := pool.Exec(ctx, "ALTER TABLE users RENAME TO unavailable_users"); err != nil {
 		t.Fatal(err)
@@ -520,5 +505,83 @@ func TestIntegrationLoginRateLimit(t *testing.T) {
 	handler.ServeHTTP(b, r)
 	if b.Code != http.StatusTooManyRequests || b.Header().Get("Retry-After") == "" {
 		t.Fatalf("rate limited login HTTP %d", b.Code)
+	}
+}
+
+// TestIntegrationAuthorizationURL 验证授权参数及 PKCE 开关，再完成实际回调。
+func TestIntegrationAuthorizationURL(t *testing.T) {
+	pool, rdb := infrastructure(t)
+	portal := mockPortal(t)
+	for _, tc := range []struct {
+		name string
+		pkce bool
+	}{
+		{"PKCE enabled", true},
+		{"PKCE disabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := startAppWithPortal(t, pool, rdb, portal, 10000, tc.pkce)
+			b := browser(t)
+			location, err := url.Parse(app.begin(t, b, ""))
+			if err != nil {
+				t.Fatal("invalid authorization URL")
+			}
+			q := location.Query()
+			for key, value := range map[string]string{
+				"client_id": mockClientID, "redirect_uri": app.cfg.RedirectURL,
+				"scope": "openid profile email", "response_type": "code",
+			} {
+				if q.Get(key) != value {
+					t.Errorf("wrong authorization field %s", key)
+				}
+			}
+			if !validToken(q.Get("state")) || !validToken(q.Get("nonce")) ||
+				q.Has("client_secret") || q.Has("code_verifier") {
+				t.Fatal("invalid authorization state, nonce or exposed credential")
+			}
+			if tc.pkce {
+				var tx struct{ Verifier string }
+				stored, err := rdb.Get(context.Background(), statePrefix+q.Get("state")).Bytes()
+				if err != nil || json.Unmarshal(stored, &tx) != nil || !validToken(tx.Verifier) ||
+					q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") != oauth2.S256ChallengeFromVerifier(tx.Verifier) {
+					t.Fatal("authorization challenge does not match the stored verifier")
+				}
+			} else if q.Has("code_challenge") || q.Has("code_challenge_method") {
+				t.Fatal("PKCE challenge present when disabled")
+			}
+			requireStatus(t, app.login(t, b, "test-user"), http.StatusFound)
+		})
+	}
+}
+
+// TestIntegrationPortalErrorMapping 验证换码失败后的平台错误码及未登录状态。
+func TestIntegrationPortalErrorMapping(t *testing.T) {
+	pool, rdb := infrastructure(t)
+	app := startApp(t, pool, rdb, 10000)
+	for _, tc := range []struct {
+		code, want string
+		status     int
+	}{
+		{"mock-unavailable", "portal_unavailable", http.StatusServiceUnavailable},
+		{"mock-rate-limit", "portal_rate_limited", http.StatusTooManyRequests},
+		{"mock-timeout", "portal_timeout", http.StatusGatewayTimeout},
+		{"mock-invalid-grant", "invalid_authorization_code", http.StatusBadRequest},
+		{"mock-malformed-response", "portal_invalid_response", http.StatusBadGateway},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			b := browser(t)
+			start, err := url.Parse(app.begin(t, b, ""))
+			if err != nil {
+				t.Fatal("invalid authorization URL")
+			}
+			query := url.Values{"state": {start.Query().Get("state")}, "code": {tc.code}}
+			r := request(t, b, http.MethodGet, app.cfg.RedirectURL+"?"+query.Encode(), nil, nil)
+			requireStatus(t, r, tc.status)
+			var body struct{ Error string }
+			if err := json.Unmarshal(r.body, &body); err != nil || body.Error != tc.want {
+				t.Fatalf("unexpected portal error: %q", r.body)
+			}
+			requireStatus(t, request(t, b, http.MethodGet, app.server.URL+mePath, nil, nil), http.StatusUnauthorized)
+		})
 	}
 }

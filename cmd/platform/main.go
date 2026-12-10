@@ -1,4 +1,4 @@
-// Platform 服务入口。启动时读取配置、准备外部连接，然后开始接收请求。
+// Platform 命令启动平台服务，处理认证与项目管理请求。
 package main
 
 import (
@@ -28,7 +28,7 @@ func main() {
 	}
 }
 
-// run 负责服务从启动到停止的完整过程。defer 注册的清理操作会在函数退出时执行。
+// run 管理服务及其依赖的生命周期，收到退出信号后先等待正在处理的请求。
 func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -53,7 +53,7 @@ func run(logger *slog.Logger) error {
 			db.ConnConfig.Password = password
 		}
 	}
-	// PostgreSQL 保存本地账号，连接池让多个请求复用数据库连接。
+	// 用户和项目模块共用 PostgreSQL 连接池，由服务统一关闭。
 	pool, err := pgxpool.NewWithConfig(ctx, db)
 	if err != nil {
 		return errors.New("could not configure PostgreSQL")

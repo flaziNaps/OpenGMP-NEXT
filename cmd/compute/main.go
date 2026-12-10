@@ -1,4 +1,4 @@
+// Compute 命令预留计算环境管理与任务执行的服务入口。
 package main
 
-// main 是Compute Service 的启动入口，预留给计算环境与任务执行。
 func main() {}

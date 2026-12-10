@@ -8,7 +8,9 @@ import (
 )
 
 var (
+	// ErrDisabled 表示本地账号已停用。
 	ErrDisabled = errors.New("local user disabled")
+	// ErrNotFound 表示会话引用的本地账号不存在。
 	ErrNotFound = errors.New("local user not found")
 )
 
@@ -17,6 +19,7 @@ type Service struct {
 	repo *Repository
 }
 
+// NewService 创建使用指定 Repository 持久化本地账号的服务。
 func NewService(repo *Repository) *Service {
 	return &Service{repo: repo}
 }
