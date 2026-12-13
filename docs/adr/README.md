@@ -1,0 +1,20 @@
+# OpenGMP-Next 架构决策记录
+
+[知识索引](../knowledge/README.md) · [实现状态](../knowledge/STATUS.md) · [未决问题](../knowledge/OPEN-QUESTIONS.md)
+
+历史补录的 Accepted 表示在 `94d1c9b` 已有明确书面约束，仅涵盖原文范围，不代表另有审批记录或已经验证。按各记录的相对路径在该提交查原文。当前实现与未来计划分开标注。
+
+| 编号与主题 | 检索范围 |
+| --- | --- |
+| [ADR-0001 单 Go Module 与粗粒度微服务](0001-repository.md) | 仓库组织与服务粒度 |
+| [ADR-0002 Platform、Task 与 Compute 的职责](0002-services.md) | 服务归属及项目元数据放置 |
+| [ADR-0003 PostgreSQL 与 Redis 的职责](0003-storage.md) | 平台数据与登录会话的归属 |
+| [ADR-0004 外部身份与本地用户映射](0004-identity.md) | X04 的身份与所有者标识 |
+| [ADR-0005 私人项目所有权与软删除](0005-private-projects.md) | W01、X04 中现有私人项目访问范围 |
+| [ADR-0006 Harness 与 GEE 的项目类型边界](0006-project-types.md) | S03 和 W01 中项目与建模空间的关系 |
+
+## 如何维护
+
+新建记录沿用四位递增编号和简短英文文件名。记录状态、范围、决策、理由、备选方案、影响、书面来源与版本。未知项明确写未知。仅有实现细节时记入实现说明，未决问题留在问题表。
+
+提案用 Proposed，明确确认后改 Accepted 并附确认来源，否决用 Rejected。替代既有决策时新增记录，把旧记录标为 Superseded，双方互链，更新本索引和受影响的知识条目。Go 风格选择另见[编码规范](../standards/decisions.md)。

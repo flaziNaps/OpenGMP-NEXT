@@ -63,3 +63,9 @@ go test -count=1 -v ./test/integration/...
 ```
 
 - Report which checks ran, which passed, and which were skipped or blocked. For documentation-only changes, check the referenced paths, commands, and Markdown diff.
+
+## 项目知识检索与维护
+
+- 涉及需求、架构或实现边界时，先读[知识索引](docs/knowledge/README.md)，按需查相关条目并注明来源。可用 [project-knowledge](.agents/skills/project-knowledge/SKILL.md) 辅助检索。
+- grill-me 和 grill-with-docs 提问前先检索已有结论。每轮只问一个影响当前任务的关键问题。已确定、可按现有约束或合理工程默认值处理的事项无需再问。跳过无关模块和未来阶段，具备设计与实现条件时主动结束追问。
+- 将用户确认的重要知识和决策按索引规则写回对应文档。只读任务仅列出更新建议。区分事实、实现、规划和推测，冲突保留双方依据。
