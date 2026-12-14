@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/project"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
 )
@@ -55,7 +56,7 @@ func Router(cfg config.Config, client *Client, pool *pgxpool.Pool, rdb *redis.Cl
 		c.Header("X-Content-Type-Options", "nosniff")
 		// 遇到程序内部异常时，给客户端返回统一错误。
 		defer func() {
-			if recover() != nil {
+			if recover() != nil && !c.Writer.Written() {
 				h.fail(c, http.StatusInternalServerError, "internal_error")
 			}
 		}()
@@ -75,7 +76,8 @@ func Router(cfg config.Config, client *Client, pool *pgxpool.Pool, rdb *redis.Cl
 func (h *handler) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
-	if h.repo.Ready(ctx) != nil || project.Ready(ctx, h.pool) != nil || h.redis.Ping(ctx).Err() != nil {
+	if h.repo.Ready(ctx) != nil || project.Ready(ctx, h.pool) != nil ||
+		file.Ready(ctx, h.pool) != nil || h.redis.Ping(ctx).Err() != nil {
 		h.fail(c, http.StatusServiceUnavailable, "not_ready")
 		return
 	}

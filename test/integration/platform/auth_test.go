@@ -22,6 +22,7 @@ import (
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -147,7 +148,7 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql"} {
+	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql"} {
 		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +197,7 @@ func startApp(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, loginLimit in
 }
 
 // startAppWithPortal 将本地 Mock 门户接入与 Platform 服务相同的发现流程和路由。
-func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, portal *httptest.Server, loginLimit int64, pkce bool) testApp {
+func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, portal *httptest.Server, loginLimit int64, pkce bool, files ...*file.Service) testApp {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	server := httptest.NewUnstartedServer(nil)
@@ -215,6 +216,9 @@ func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, por
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	router := auth.Router(cfg, client, pool, rdb, logger)
+	for _, service := range files {
+		service.Register(router.Group("/api/v1/files"), auth.CurrentUserID)
+	}
 	router.GET("/api/v1/test-admin", auth.RequireRole(user.RoleAdmin), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	server.Config.Handler = router
 	server.Start()

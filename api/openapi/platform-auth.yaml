@@ -260,6 +260,208 @@ paths:
           $ref: '#/components/responses/ProjectInternalError'
         '503':
           $ref: '#/components/responses/ProjectUnavailable'
+  /api/v1/files:
+    post:
+      operationId: uploadFile
+      description: 仅当前用户。单文件流式上传，必须携带原始 filename。拒绝其他 part、Content-Transfer-Encoding 及未知或重复查询参数，额外开销最多 64 KiB。完整请求校验通过后才可确认 READY。补偿完成转 FAILED 并释放预留，遗留 UPLOADING 保留预留直至重启回滚完成。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+        - name: X-File-Size
+          in: header
+          description: 只允许一个非负十进制文件字节数上限，缺省预留单文件上限（默认 800000000）。可小于声明，按实际字节结算。
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: name
+          in: query
+          description: 展示名，缺省使用原名。
+          schema: {$ref: '#/components/schemas/FileName'}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '201': {$ref: '#/components/responses/FileMetadata'}
+        '408': {$ref: '#/components/responses/FileError'}
+        '409': {$ref: '#/components/responses/FileError'}
+        '413': {$ref: '#/components/responses/FileError'}
+        '429': {$ref: '#/components/responses/FileError'}
+        '507': {$ref: '#/components/responses/FileError'}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+    get:
+      operationId: listFiles
+      description: 当前用户的 READY 文件，按 updatedAt 和 id 降序。拒绝未知或重复参数。
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: offset
+          in: query
+          schema: {type: integer, format: int64, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: total 是分页前的总数。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/File'}
+                  total: {type: integer, format: int64}
+                  limit: {type: integer}
+                  offset: {type: integer, format: int64}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+  /api/v1/files/quota:
+    get:
+      operationId: fileQuota
+      description: 当前用户文件配额。删除完成前计入已用，上传确认或补偿前计入预留。
+      responses:
+        '200':
+          description: 十进制字节。下调配额不会删除已有文件。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [quotaBytes, usedBytes, reservedBytes]
+                properties:
+                  quotaBytes: {type: integer, format: int64}
+                  usedBytes: {type: integer, format: int64}
+                  reservedBytes: {type: integer, format: int64}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+  /api/v1/files/{id}:
+    parameters:
+      - $ref: '#/components/parameters/FileID'
+    get:
+      operationId: getFile
+      description: 仅返回当前用户的 READY 文件。
+      responses:
+        '200': {$ref: '#/components/responses/FileMetadata'}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '404': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+    patch:
+      operationId: renameFile
+      description: 仅修改当前用户 READY 文件的展示名。请求体最多 4096 字节，拒绝重复字段。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {$ref: '#/components/schemas/FileName'}
+      responses:
+        '200': {$ref: '#/components/responses/FileMetadata'}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '404': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+    delete:
+      operationId: deleteFile
+      description: 仅所有者可删除 READY 文件。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 删除及容量释放已确认。}
+        '409': {$ref: '#/components/responses/FileError'}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '404': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+  /api/v1/files/{id}/content:
+    parameters:
+      - $ref: '#/components/parameters/FileID'
+    get:
+      operationId: downloadFile
+      description: 仅所有者可下载 READY 附件。区间末尾超过文件末尾时截到文件末尾。多区间、未知单位和 If-Range 返回完整内容。
+      parameters:
+        - name: Range
+          in: header
+          description: 单区间 bytes=0-9、bytes=10- 或 bytes=-10。
+          schema: {type: string}
+      responses:
+        '200':
+          description: 完整附件。
+          headers:
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+            Content-Disposition: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '206':
+          description: 单个区间。
+          headers:
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+            Content-Disposition: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            Content-Range: {schema: {type: string}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '416':
+          description: 单区间语法错误或无法满足，含空文件。空响应体。
+          headers:
+            Content-Range: {description: 'bytes */总长度', schema: {type: string}}
+            Accept-Ranges: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, enum: [0]}}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/FileError'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '404': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
+    head:
+      operationId: headFile
+      description: 仅所有者可获取 READY 文件属性，忽略 Range。所有响应均无正文。
+      responses:
+        '200':
+          description: 完整附件响应头。
+          headers:
+            Accept-Ranges: {schema: {type: string, enum: [bytes]}}
+            Content-Disposition: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+        '400': {description: 文件编号无效。}
+        '401': {description: 会话无效。}
+        '403': {description: 账号不可用。}
+        '404': {description: 文件不存在、不可用或非本人所有。}
+        '500': {description: 读取失败。}
+        '503': {description: 服务不可用。}
   /healthz:
     get:
       operationId: health
@@ -277,7 +479,7 @@ paths:
       security: []
       responses:
         '200':
-          description: PostgreSQL 用户表、项目表和 Redis 就绪。
+          description: PostgreSQL 用户表、项目表、文件相关表和 Redis 就绪。
           content:
             application/json:
               schema:
@@ -292,6 +494,12 @@ components:
       name: ogmp_session
       description: 默认会话 Cookie 名称，可通过 AUTH_COOKIE_NAME 配置。
   parameters:
+    FileID:
+      name: id
+      in: path
+      required: true
+      description: 当前会话用户的文件 UUID。其他用户的文件统一返回 404。
+      schema: {type: string, format: uuid}
     ProjectOrigin:
       name: Origin
       in: header
@@ -307,6 +515,21 @@ components:
       schema:
         type: string
   responses:
+    FileMetadata:
+      description: 当前用户的可用文件。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/File'}
+    FileError:
+      description: |
+        400 invalid_file_request，401 会话无效，403 账号或 CSRF 校验失败，404 file_not_found。
+        408 upload_timeout，409 file_quota_exceeded、file_deleting 或 file_state_conflict。
+        413 file_too_large，429 upload_limit_reached，500 file_storage_error 或平台内部错误。
+        503 file_unavailable、file_confirmation_failed 或平台依赖不可用，507 insufficient_disk_space。
+        file_confirmation_failed 时提交可能已生效，请核对列表、详情和容量。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
     ProjectMetadata:
       description: 项目基础元信息。时间戳使用 UTC。
       content:
@@ -380,6 +603,24 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    FileName:
+      type: string
+      minLength: 1
+      maxLength: 255
+      description: 禁止纯空白、点或双点、路径分隔符、控制字符和编码的 CR/LF。
+    File:
+      type: object
+      required: [id, name, originalName, mediaType, sizeBytes, sha256, status, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: '#/components/schemas/FileName'}
+        originalName: {$ref: '#/components/schemas/FileName'}
+        mediaType: {type: string, description: 客户端声明的媒体类型，去除参数，仅作元数据，缺省 application/octet-stream。}
+        sizeBytes: {type: integer, format: int64, minimum: 0}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        status: {type: string, enum: [READY]}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     Error:
       type: object
       required: [error]

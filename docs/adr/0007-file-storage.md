@@ -50,4 +50,6 @@ Storage 在写入失败时清理本次临时文件，异常退出后在取得独
 
 项目负责人与 ChatGPT 开展的 Storage Module Grill Me 讨论，项目负责人逐项确认 Q1 至 Q5。书面依据为 03-A-K 任务说明第 3、4、10 节。未提供讨论日期或独立记录链接。
 
-仓库基线为 `master` 的 `a32ab2b3c931afa10fe04ce3ca783c55797bba9a`。03-A 的[接口](../../internal/platform/storage/storage.go)、[独占与恢复](../../internal/platform/storage/local_linux.go)、[对象操作](../../internal/platform/storage/object_linux.go)及[开发报告](../../开发报告.md)均在该提交之上的未提交工作区。Linux、调用方生成 UUIDv4、目录锁和 `renameat2(RENAME_NOREPLACE)` 属于工程实现选择。部署限制和测试证据见[实现状态](../knowledge/STATUS.md#storage-module)。
+仓库基线为 `master` 的 `a32ab2b3c931afa10fe04ce3ca783c55797bba9a`。03-A 的[接口](../../internal/platform/storage/storage.go)、[独占与恢复](../../internal/platform/storage/local_linux.go)、[对象操作](../../internal/platform/storage/object_linux.go)及当时的开发报告均在该提交之上的未提交工作区。Linux、调用方生成 UUIDv4、目录锁和 `renameat2(RENAME_NOREPLACE)` 属于工程实现选择。部署限制和测试证据见[实现状态](../knowledge/STATUS.md#storage-module)。
+
+03-A 源码、测试和本决策已纳入 `873e6dd`，当时的报告正文未随提交保存。文件业务见 [ADR-0008](0008-file-management.md)，可定位读取、磁盘空间查询和部署配对见 [03-B 实现](../knowledge/STATUS.md#file-module)。

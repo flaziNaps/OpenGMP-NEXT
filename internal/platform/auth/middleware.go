@@ -86,3 +86,9 @@ func (h *handler) authenticate(c *gin.Context) {
 	c.Set(sessionContextKey, s)
 	c.Next()
 }
+
+// CurrentUserID 返回已认证的本地用户编号，缺少身份时返回空字符串。
+func CurrentUserID(c *gin.Context) string {
+	u, _ := CurrentUser(c)
+	return u.ID
+}

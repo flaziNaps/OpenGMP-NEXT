@@ -1,11 +1,11 @@
-// Platform 命令启动平台服务，处理认证与项目管理请求。
+// Platform 命令启动平台服务，处理认证、项目与文件管理请求。
 package main
 
 import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 )
@@ -53,7 +54,7 @@ func run(logger *slog.Logger) error {
 			db.ConnConfig.Password = password
 		}
 	}
-	// 用户和项目模块共用 PostgreSQL 连接池，由服务统一关闭。
+	// 用户、项目和文件模块共用 PostgreSQL 连接池，由服务统一关闭。
 	pool, err := pgxpool.NewWithConfig(ctx, db)
 	if err != nil {
 		return errors.New("could not configure PostgreSQL")
@@ -71,26 +72,14 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	limits, err := config.LoadFile()
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return errors.New("HTTP server could not listen on HTTP_ADDR")
+	}
 	gin.SetMode(gin.ReleaseMode)
-	server := &http.Server{
-		Addr: cfg.HTTPAddr, Handler: auth.Router(cfg, client, pool, rdb, logger),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
-	}
-	// 让 HTTP 服务在后台接收请求，主流程等待启动错误或停止信号。
-	result := make(chan error, 1)
-	go func() { result <- server.ListenAndServe() }()
-	logger.Info("platform starting", "addr", cfg.HTTPAddr)
-	select {
-	case err := <-result:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return errors.New("HTTP server could not serve on HTTP_ADDR")
-		}
-	case <-ctx.Done():
-		// 停止接收新请求，并给已经开始处理的请求最多十秒完成。
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
-	}
-	return nil
+	return platform.Serve(ctx, listener, cfg, limits, client, pool, rdb, logger)
 }

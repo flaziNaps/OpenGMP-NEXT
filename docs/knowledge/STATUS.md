@@ -2,7 +2,7 @@
 
 [返回索引](README.md) · [原始功能清单](../智能建模平台功能模块清单v0.1.md) · [架构记录](../adr/README.md)
 
-原基线 `94d1c9b`，按仓库可见范围静态核对。Storage 及关联产品条目另按下述 03-A 工作区核对。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
+原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目更新至本地 `master` 的 `873e6dd` 加 03-B 未提交工作区。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
 
 ## 按模块查
 
@@ -11,7 +11,8 @@
 | Platform 启动与配置 | 已实现 | [入口](../../cmd/platform/main.go)、[配置校验](../../internal/platform/config/config.go)、[健康检查](../../internal/platform/auth/handler.go) |
 | Platform 身份与本地用户 | 已实现 | [OIDC、会话、注销和中间件](../../internal/platform/auth/)、[本地身份映射与状态](../../internal/platform/user/)。正式门户联调见 Q01 |
 | Platform 私人项目 | 已实现 | [处理器](../../internal/platform/project/handler.go)、[存储](../../internal/platform/project/repository.go)支持项目元数据增删改查，见 ADR-0005、ADR-0006 |
-| Platform 物理文件存储 | 已实现 | [Storage Module](#storage-module) 提供独立的 Linux 本地对象操作，尚未接入 Platform 启动流程或 HTTP 文件接口 |
+| Platform 物理文件存储 | 已实现 | [Storage Module](#storage-module) 提供独立的 Linux 本地对象操作，已接入 Platform 启动流程 |
+| Platform 私有文件 | 已实现 | [File Module](#file-module) 的后端实现位于未提交工作区 |
 | Platform 资产、模型、数据、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、model、data、cases、process 仅占位 |
 | Task、Compute | 仅有工程骨架 | [Task](../../cmd/task/main.go)、[Compute](../../cmd/compute/main.go) 的 main 为空。编排和计算选型见 Q06 |
 
@@ -24,27 +25,28 @@
 | S01、S02 | 规划中 | 首页及建模中心页面未见实现 |
 | S03 | 部分实现 | [项目接口](../../接口文档.md#项目管理)支持两类项目创建与查询，未见模式选择页面及进入空间的逻辑 |
 | W01 | 部分实现 | 上述项目模块支持列表、详情、改名及软删除，未见工作台页面、归档和空间恢复 |
-| X04 | 部分实现 | [认证中间件](../../internal/platform/auth/middleware.go)与项目所有权限制已存在，未见团队共享 |
+| X04 | 部分实现 | [认证中间件](../../internal/platform/auth/middleware.go)与项目、文件所有权限制已存在，未见团队共享 |
 | X05 | 部分实现 | [项目存储](../../internal/platform/project/repository.go)只体现私人项目数据隔离，不能据此认定计算任务隔离、限额或并发规模 |
 | R01、R02、R03、R04、R05、R06、R07、R08 | 规划中 | 资源中心及环境接入，接口与接入范围见 Q07、Q09 |
 | H01、H02、H03、H04、H05、H06、H07 | 规划中 | Harness 实际建模过程未见实现 |
 | G01、G02、G03、G04、G05、G06、G07、G08、G09 | 规划中 | GEE 工作空间与工作流未见实现 |
 | C01、C02 | 规划中 | 案例列表与详情仅有产品描述 |
 | W02、W03、W05、W06、W07 | 规划中 | 个人资产入口与管理，边界见 Q07 |
-| W04、X01 | 规划中 | 仅有底层对象读写。尚无 HTTP 上传下载、项目文件导入与数据清单、个人数据管理、预览和引用，范围见 Q07 |
+| W04 | 部分实现 | [私有文件](#file-module)支持个人文件列表、元信息、改名、下载与持久化。缺科研数据集、项目导入与引用、来源管理、预览和完整科研资产界面 |
+| X01 | 部分实现 | 具备文件上传、下载与持久化，尚无项目数据绑定、清单或外部数据平台接入 |
 | W08 | 待确认 | 独立任务页待定，和 X02 的基础任务能力分开 |
 | X02、X03、X09 | 规划中 | 任务、模型绑定及大模型配置。方案与指标见 Q06 至 Q10 |
-| X06 | 规划中 | 单根目录独占不限定服务部署拓扑，尚未实现分布式计算或跨节点文件访问 |
-| X07 | 部分实现 | 已有本地流式 I/O 和持久化机制，缺少数据展示、业务配额及容量与性能验收 |
-| X08 | 规划中 | 物理对象可保存，镜像复用、缓存管理、中间结果与运行结果持久化尚未实现 |
+| X06 | 规划中 | 本地文件读取未覆盖跨节点传输、分布式计算、本地独立建模与计算环境配置 |
+| X07 | 部分实现 | 流式 I/O、Range、文件配额、并发和磁盘保护已有后端实现。项目逻辑容量、地理数据解析展示、生产容量与性能验收仍缺 |
+| X08 | 规划中 | 文件状态机和补偿仅覆盖用户文件。镜像复用、缓存、计算中间结果管理及运行结果持久化策略待定 |
 | X10 | 待确认 | 实时协同范围待定 |
 
 ## Storage Module
 
-03-A 核对范围为 `master` 的 `a32ab2b` 加未提交的 [go.mod](../../go.mod)、[Storage 源码](../../internal/platform/storage/)和[测试](../../test/unit/storage/)。[ADR-0007](../adr/0007-file-storage.md) 记录决策，下列为该工作区的实现与验证。
+03-A 成果已提交至 `873e6dd`。03-A-K 当时核对范围为 `master` 的 `a32ab2b` 加未提交的 [go.mod](../../go.mod)、[Storage 源码](../../internal/platform/storage/)和[测试](../../test/unit/storage/)。[ADR-0007](../adr/0007-file-storage.md) 记录决策，下列为该工作区的实现与验证。
 
 - [接口与错误](../../internal/platform/storage/storage.go)要求调用方生成规范 UUIDv4，删除后也应避免复用。[对象操作](../../internal/platform/storage/object_linux.go)提供流式写入与读取、大小查询和幂等删除。写入计算字节数与 SHA-256，查询不重算摘要。
-- 写入先同步并关闭临时文件，再用 `renameat2(RENAME_NOREPLACE)` 发布并同步正式目录和临时目录。`Put` 返回非空 `Result.Key` 表示已发布，即使同时报错。正式目录同步失败返回 `ErrUncertain`，删除也可能出现此错误。发布后仅有 `ErrCleanup` 表示正式目录已同步，临时目录同步失败。详见[开发报告第 5 节](../../开发报告.md#5-故障语义与补偿)。
+- 写入先同步并关闭临时文件，再用 `renameat2(RENAME_NOREPLACE)` 发布并同步正式目录和临时目录。`Put` 返回非空 `Result.Key` 表示已发布，即使同时报错。正式目录同步失败返回 `ErrUncertain`，删除也可能出现此错误。发布后仅有 `ErrCleanup` 表示正式目录已同步，临时目录同步失败。详见 [Put 与 Delete](../../internal/platform/storage/object_linux.go)。
 - [NewLocal 与 Close](../../internal/platform/storage/local_linux.go)管理根目录独占、路径和权限检查、启动恢复及关闭。实例内可并发读写，发布与删除的提交阶段串行。写入中止时尝试清理，独占启动时只清理自身命名的临时项。没有正式对象自动回收、业务授权或数据库协调，见 [Q10](OPEN-QUESTIONS.md#q10-文件与运行存储设计)。
 - 运行账号须独占可信的 Linux 本地目录，根和内部目录权限为 `0700`。依赖可用的 procfs、`openat2`、目录协作锁、禁止覆盖的重命名、目录同步及设备正确执行刷新。不能让多个活跃实例共管同一根目录。[其他后端、CAS 与水平扩展](../adr/0007-file-storage.md#未来发展目标)仍属规划。
 
@@ -52,9 +54,40 @@
 
 03-A-K 在上述工作区用 Go 1.27.4（linux/amd64）复跑 `go test -count=1 -v -coverpkg=./internal/platform/storage ./test/unit/storage`。10 项全部通过，Storage 语句覆盖率 85.3%。覆盖[生命周期、路径安全与中止清理](../../test/unit/storage/storage_linux_test.go)、[同键竞争、未完成写入不可见与关闭等待](../../test/unit/storage/concurrency_linux_test.go)、[跨进程独占、强制终止恢复与目录同步故障](../../test/unit/storage/process_linux_test.go)和[流式校验](../../test/unit/storage/stream_linux_test.go)。
 
-[03-A 开发报告第 7 节](../../开发报告.md#7-测试结果)另记录 Linux/ext4 上的重复测试、竞态检测及 `go vet` 通过，11 项集成测试因未配置数据库和 Redis 而跳过。800 MiB 单次流式往返不能确定 X07 的 800 MB 限制，也不能作为生产性能验收。上述额外检查本轮未复跑。
+据 `873e6dd` 中的 STATUS 转述，03-A 开发报告第 7 节（原文未找到）另记录 Linux/ext4 上的重复测试、竞态检测及 `go vet` 通过，11 项集成测试因未配置数据库和 Redis 而跳过。03-A 的 800 MiB 单次流式往返只验证 Storage。业务上限及 03-B 验证另见下文。
 
 进程终止恢复仅验证进程级故障。真实断电、磁盘写满、设备故障、文件关闭失败、发布临界点取消、多种文件系统及长期容量与性能仍待验证。
+
+## File Module
+
+03-B 源码、迁移、契约与测试在 `873e6dd` 之上的未提交工作区。以下是静态核对结果，决策见 [ADR-0008](../adr/0008-file-management.md)。
+
+- [服务启动](../../internal/platform/server.go)在独占 Storage 并恢复临时区后调用 [file.New](../../internal/platform/file/service.go)，完成恢复才开放路由。[Local 扩展](../../internal/platform/storage/capabilities_linux.go)提供 Bind、Available、OpenSeek，保留原 [Storage 接口](../../internal/platform/storage/storage.go)。File 通过对象接口访问，无需物理路径。
+- [迁移 000003](../../migrations/000003_create_files.up.sql)用 file_storage 配对数据库与对象区，file_usage 记录每用户已用和预留，files 保存独立 UUID、唯一存储键、元信息、摘要和五态历史。无项目外键、业务引用表或任务占用记录。
+- [八个路由](../../internal/platform/file/handler.go)以 `/api/v1/files` 为基址。根路径 POST 上传、GET 分页，GET `/quota` 查容量，`/{id}` 支持 GET、PATCH 改名、DELETE，`/{id}/content` 支持 GET 流式下载及单区间、HEAD。详见[中文契约](../../接口文档.md#私有文件)和 [OpenAPI](../../api/openapi/platform-auth.yaml)。
+- [会话中间件](../../internal/platform/auth/middleware.go)校验账号，写请求检查 Origin 和 CSRF。以本地用户 UUID 限定所有权，跨用户查询返回 404。正常访问仅限 READY，不返回存储键。[SQL](../../internal/platform/file/repository.go)在共享行锁内打开读取句柄并核对大小，释放锁后传输，删除不打断已有读取。
+- [上传](../../internal/platform/file/upload.go)在读取首个 part 前检查进程名额与磁盘可用空间，保守扣除安全余量和在途额度，超限拒绝。校验名称后，reserve 在 PostgreSQL 同事务条件更新容量并登记 UPLOADING。可选 X-File-Size 指定上限，缺省按单文件上限预留。文件直接流入 Storage，完整请求通过后 settle 按旧状态条件转 READY，释放预留并计入实长。
+- [补偿与恢复](../../internal/platform/file/service.go)在提交不明时通过 lockState 加锁重查，保护 READY。未确认上传清理后转 FAILED 并释放预留，已标记键冲突的对象不删。beginDelete 仅将本人 READY 转为 DELETING，物理删除确认后转 DELETED 并扣减已用。未能确认清理时保留状态与占用。重启独占处理遗留上传和删除，前后核对计量，配对、核对或恢复失败则停止启动。无在线重试器，引用保护尚未接入。非上传超时的错误契约见 [Q14](OPEN-QUESTIONS.md)。
+
+[配置加载](../../internal/platform/config/file.go)的 `STORAGE_ROOT` 缺省为 `/srv/opengmp/storage`，[开发模板](../../.env.example)改用用户目录。数据库和存储根须成套备份，见[部署说明](../../README.md#文件存储部署)。容量单位为十进制字节。
+
+| 配置 | 默认值 |
+| --- | --- |
+| `FILE_MAX_SIZE_BYTES` / `FILE_USER_QUOTA_BYTES` | 800000000 / 10000000000 |
+| `FILE_UPLOADS_PER_USER` / `FILE_UPLOADS_GLOBAL` | 2 / 8 |
+| `FILE_UPLOAD_TIMEOUT` / `FILE_MIN_FREE_DISK_BYTES` | 30m / 1000000000 |
+
+### File 验证
+
+**03-B-K 实际复跑**（2026-12-14，Linux amd64，Go 1.27.4）。使用临时 PostgreSQL 16.16、Redis 7.0.15、Mock OIDC 和独立 schema，设置 TEST_DATABASE_URL、TEST_REDIS_ADDR，本机明文测试连接支持提交回包故障注入。
+
+- `go test -count=1 ./test/unit/file ./test/unit/storage` 两包通过，覆盖[文件名与配置](../../test/unit/file/file_test.go)和 [Storage 扩展](../../test/unit/storage/capabilities_linux_test.go)等。
+- `TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run '^TestFile'` 13 项顶层文件测试通过，无跳过。[TestFileConcurrentQuota](../../test/integration/platform/file_test.go)在 8 字节配额下并发 8 次各预留 4 字节，2 次成功、6 次 409，最终已用 8、预留 0。同文件还覆盖权限、生命周期和 800,000,000 字节回环往返、摘要与尾部区间。
+- [恢复与故障注入](../../test/integration/platform/file_recovery_test.go)覆盖 PostgreSQL 约束阻止 READY、DELETING、DELETED 转换时的补偿和计量、进程终止、并发准入与读删竞争。[服务与提交测试](../../test/integration/platform/file_server_test.go)覆盖正式启停和 READY 提交确认丢失后的重查。
+
+**开发报告记录**见 [03-B 第 10 节](../../开发报告.md#10-测试结果)。未设连接变量时基线集成跳过，最终隔离环境记录全仓测试、24 项集成（零跳过）、race 和 vet 通过。本轮未复跑全仓、race 或 vet。
+
+**尚未验证** [Compose](../../compose.yaml) 的 PostgreSQL 17 与 Redis 8 组合、正式门户与代理、真实磁盘耗尽、设备故障、断电和长期生产负载。磁盘检查无法排除外部写入。进程恢复证据和单次大文件往返不能推导断电保证或生产性能。
 
 ## 已有验证信息
 

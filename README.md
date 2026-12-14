@@ -8,7 +8,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 
 | 服务 | 规划职责 | 当前状态 |
 | --- | --- | --- |
-| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已实现，尚未接入服务启动流程或 HTTP 文件接口 |
+| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。数据集与项目引用待开发 |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
 | Compute Service | 计算环境、执行节点与任务运行 | 已建立入口骨架 |
 
@@ -21,11 +21,11 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 | `cmd/` | Platform、Task 和 Compute 服务入口 |
 | `internal/` | 服务内部实现 |
 | `test/unit/` | 按模块组织的独立单元测试 |
-| `test/integration/platform/` | Platform 的认证与项目 HTTP 集成测试及 Mock OIDC |
+| `test/integration/platform/` | Platform 的认证、项目与文件 HTTP 集成测试及 Mock OIDC |
 | `pkg/` | 公共契约和客户端目录 |
 | `migrations/` | PostgreSQL 迁移 |
 | `api/openapi/` | OpenAPI 接口描述 |
-| `docs/` | 项目功能规划和外部集成参考 |
+| `docs/` | [知识索引](docs/knowledge/README.md)、架构决策、功能规划和外部集成参考 |
 | `compose.yaml` | 本地 PostgreSQL 和 Redis |
 
 ## 本地开发
@@ -37,7 +37,7 @@ cp -n .env.example .env
 docker compose up -d --wait postgres redis
 ```
 
-新数据库按顺序执行两个迁移。已创建 `users` 表的数据库只执行第二个命令。每个数据库只需应用一次各版本迁移。
+新数据库按顺序执行三个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
 
 ```sh
 docker compose exec -T postgres sh -c \
@@ -46,7 +46,18 @@ docker compose exec -T postgres sh -c \
 docker compose exec -T postgres sh -c \
   'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < migrations/000002_create_projects.up.sql
+docker compose exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < migrations/000003_create_files.up.sql
 ```
+
+### 文件存储部署
+
+Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。已有 `.env` 请补齐 [.env.example](.env.example) 末尾的文件配置。开发环境可设 `STORAGE_ROOT=${HOME}/.local/share/opengmp/storage`。未设置时使用 `/srv/opengmp/storage`。根目录须为规范绝对路径，不能含符号链接。运行账号需要创建目录的权限，已有根目录及内部目录须归该账号所有且权限为 0700。需要支持 openat2、renameat2、flock 和目录 fsync 的本地文件系统，以及 /proc/self/fd。容器化 Platform 时将独立持久卷挂载到该路径。
+
+第一次启动只在无文件记录和空对象区配对，数据库 `file_storage` 与 `objects/.deployment` 保存同一标识。每个数据库与根目录只运行一个实例，备份、迁移和还原时需停服并成套处理，禁止单独复制标识或同时运行副本。标识不匹配、容量核对失败或未完成操作恢复失败时启动中止。检查挂载、数据库版本、权限及可用空间，修复后重启。不要手改容量或删除对象。重启只补偿未确认上传和继续已登记的删除。
+
+所有容量以十进制字节计。单文件、用户容量、两级并发与超时须为正，磁盘安全余量允许为零。容量和上传限制的默认值见[环境模板](.env.example)，计量与恢复原则见 [ADR-0008](docs/adr/0008-file-management.md)。降低配额不影响已有文件读取和删除。反向代理应关闭上传请求缓冲，允许文件加 64 KiB 的请求体，按上传时限和下载耗时设置超时。
 
 启动 Platform 前，在 `.env` 中配置 OpenGMS 分配的 `OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET` 和已登记的 `OIDC_REDIRECT_URL`。启用 PKCE 前向运营方确认后端客户端的 S256 支持。生产部署使用公开的 HTTPS 回调地址和 Secure Cookie，并通过 HTTPS 反向代理访问 Platform。
 
@@ -83,3 +94,5 @@ go test -race ./...
 go test -count=1 -v ./test/integration/...
 go test -race -count=1 ./...
 ```
+
+设置隔离集成环境后，用 `TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run TestFileStreaming` 验证 800,000,000 字节 HTTP 往返。预留足够临时磁盘空间。提交回包故障测试要求本地明文测试连接。

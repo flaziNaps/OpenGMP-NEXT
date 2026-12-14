@@ -124,7 +124,7 @@ func (s *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	return openRegular(s.objects, key)
 }
 
-func openRegular(dir int, key string) (io.ReadCloser, error) {
+func openRegular(dir int, key string) (io.ReadSeekCloser, error) {
 	fd, _, err := pin(dir, key)
 	if err != nil {
 		return nil, err

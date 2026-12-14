@@ -17,7 +17,7 @@ import (
 // Local 独占一个 Linux 本地目录。请用 NewLocal 构造，使用后不得复制。
 type Local struct {
 	life               sync.RWMutex
-	active             bool
+	active, bound      bool
 	root, objects, tmp int
 	// 串行化目录变更和确认，避免同一标识在检查与删除之间被重新发布。
 	commit sync.Mutex

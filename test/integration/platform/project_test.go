@@ -38,7 +38,7 @@ func projectRequest(client *http.Client, method, endpoint string, headers http.H
 	if headers != nil {
 		req.Header = headers.Clone()
 	}
-	if body != "" {
+	if body != "" && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	r, err := client.Do(req)
