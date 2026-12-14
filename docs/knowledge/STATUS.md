@@ -2,7 +2,7 @@
 
 [返回索引](README.md) · [原始功能清单](../智能建模平台功能模块清单v0.1.md) · [架构记录](../adr/README.md)
 
-原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目更新至本地 `master` 的 `873e6dd` 加 03-B 未提交工作区。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
+原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目已按提交 `023a546` 静态核对。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
 
 ## 按模块查
 
@@ -12,7 +12,7 @@
 | Platform 身份与本地用户 | 已实现 | [OIDC、会话、注销和中间件](../../internal/platform/auth/)、[本地身份映射与状态](../../internal/platform/user/)。正式门户联调见 Q01 |
 | Platform 私人项目 | 已实现 | [处理器](../../internal/platform/project/handler.go)、[存储](../../internal/platform/project/repository.go)支持项目元数据增删改查，见 ADR-0005、ADR-0006 |
 | Platform 物理文件存储 | 已实现 | [Storage Module](#storage-module) 提供独立的 Linux 本地对象操作，已接入 Platform 启动流程 |
-| Platform 私有文件 | 已实现 | [File Module](#file-module) 的后端实现位于未提交工作区 |
+| Platform 私有文件 | 已实现 | [File Module](#file-module) 支持私有文件上传、分页查询、改名、下载、删除和用户配额管理 |
 | Platform 资产、模型、数据、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、model、data、cases、process 仅占位 |
 | Task、Compute | 仅有工程骨架 | [Task](../../cmd/task/main.go)、[Compute](../../cmd/compute/main.go) 的 main 为空。编排和计算选型见 Q06 |
 
@@ -60,7 +60,7 @@
 
 ## File Module
 
-03-B 源码、迁移、契约与测试在 `873e6dd` 之上的未提交工作区。以下是静态核对结果，决策见 [ADR-0008](../adr/0008-file-management.md)。
+03-B 的[后端源码](../../internal/platform/file/)、迁移、接口契约和测试已随 `023a546` 提交。文件归本地用户所有，项目引用和项目逻辑容量仍待实现。设计决策见 [ADR-0008](../adr/0008-file-management.md)。
 
 - [服务启动](../../internal/platform/server.go)在独占 Storage 并恢复临时区后调用 [file.New](../../internal/platform/file/service.go)，完成恢复才开放路由。[Local 扩展](../../internal/platform/storage/capabilities_linux.go)提供 Bind、Available、OpenSeek，保留原 [Storage 接口](../../internal/platform/storage/storage.go)。File 通过对象接口访问，无需物理路径。
 - [迁移 000003](../../migrations/000003_create_files.up.sql)用 file_storage 配对数据库与对象区，file_usage 记录每用户已用和预留，files 保存独立 UUID、唯一存储键、元信息、摘要和五态历史。无项目外键、业务引用表或任务占用记录。
@@ -79,13 +79,15 @@
 
 ### File 验证
 
-**03-B-K 实际复跑**（2026-12-14，Linux amd64，Go 1.27.4）。使用临时 PostgreSQL 16.16、Redis 7.0.15、Mock OIDC 和独立 schema，设置 TEST_DATABASE_URL、TEST_REDIS_ADDR，本机明文测试连接支持提交回包故障注入。
+以下为 `023a546` 中保留的提交前工作区验证记录。
+
+**03-B-K 复跑结果**（2026-12-14，Linux amd64，Go 1.27.4）。使用临时 PostgreSQL 16.16、Redis 7.0.15、Mock OIDC 和独立 schema，设置 TEST_DATABASE_URL、TEST_REDIS_ADDR，本机明文测试连接支持提交回包故障注入。
 
 - `go test -count=1 ./test/unit/file ./test/unit/storage` 两包通过，覆盖[文件名与配置](../../test/unit/file/file_test.go)和 [Storage 扩展](../../test/unit/storage/capabilities_linux_test.go)等。
 - `TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run '^TestFile'` 13 项顶层文件测试通过，无跳过。[TestFileConcurrentQuota](../../test/integration/platform/file_test.go)在 8 字节配额下并发 8 次各预留 4 字节，2 次成功、6 次 409，最终已用 8、预留 0。同文件还覆盖权限、生命周期和 800,000,000 字节回环往返、摘要与尾部区间。
 - [恢复与故障注入](../../test/integration/platform/file_recovery_test.go)覆盖 PostgreSQL 约束阻止 READY、DELETING、DELETED 转换时的补偿和计量、进程终止、并发准入与读删竞争。[服务与提交测试](../../test/integration/platform/file_server_test.go)覆盖正式启停和 READY 提交确认丢失后的重查。
 
-**开发报告记录**见 [03-B 第 10 节](../../开发报告.md#10-测试结果)。未设连接变量时基线集成跳过，最终隔离环境记录全仓测试、24 项集成（零跳过）、race 和 vet 通过。本轮未复跑全仓、race 或 vet。
+**开发报告转述**：据 `023a546` 中的 STATUS，03-B 开发报告第 10 节记录了隔离环境下全仓测试、24 项集成测试（零跳过）、race 和 vet 通过。该提交未包含报告原文，无法独立核实这些结果。
 
 **尚未验证** [Compose](../../compose.yaml) 的 PostgreSQL 17 与 Redis 8 组合、正式门户与代理、真实磁盘耗尽、设备故障、断电和长期生产负载。磁盘检查无法排除外部写入。进程恢复证据和单次大文件往返不能推导断电保证或生产性能。
 
