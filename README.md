@@ -8,7 +8,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 
 | 服务 | 规划职责 | 当前状态 |
 | --- | --- | --- |
-| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成 |
+| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已实现，尚未接入服务启动流程或 HTTP 文件接口 |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
 | Compute Service | 计算环境、执行节点与任务运行 | 已建立入口骨架 |
 

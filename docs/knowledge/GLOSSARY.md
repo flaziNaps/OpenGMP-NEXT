@@ -23,3 +23,17 @@
 | 软删除 | Soft delete、`deleted_at` | 保留项目记录并从有效项目中排除 | 不代表已提供归档或恢复 | 已确认 | [项目迁移](../../migrations/000002_create_projects.up.sql)、[项目管理](../../接口文档.md#项目管理) |
 | 个人建模资产 | Personal assets、个人资产 | 待确认 | 管理范围见 Q07 | 待确认 | [W02 至 W07](../智能建模平台功能模块清单v0.1.md) |
 | 运行任务 | Running task、任务 | 待确认 | 独立页面范围见 Q08 | 待确认 | [W08、X02](../智能建模平台功能模块清单v0.1.md) |
+
+## 文件存储
+
+| 标准名称 | 英文名称及别名 | 定义 | 易混边界 | 状态 | 来源 |
+| --- | --- | --- | --- | --- | --- |
+| 物理存储模块 | Storage Module | Platform 内部处理对象读写、检查、删除和临时区恢复的代码模块 | 无独立服务入口，不管理业务权限 | 已确认 | [ADR-0007](../adr/0007-file-storage.md) |
+| 正式对象 | Storage Object、Immutable Object | 已发布、按标识定位的不可变对象 | 可明确删除，修改须创建新对象 | 已确认 | [ADR-0007 Q1](../adr/0007-file-storage.md#q1-不可变正式对象) |
+| 存储标识 | Storage Key | 首期用 UUID 定位正式对象 | 独立于展示名、绝对路径和内容摘要，不能用作凭证 | 已确认 | [ADR-0007 Q3](../adr/0007-file-storage.md#q3-uuid-与独立的-sha-256) |
+| 临时对象 | Temporary Object | Storage 写入期间尚未发布的数据 | 与计算临时文件区分 | 已确认 | [ADR-0007 Q5](../adr/0007-file-storage.md#q5-分层异常恢复) |
+| 内容校验值 | SHA-256 Checksum、摘要 | 对对象内容独立计算的 SHA-256 值 | 首期不作为存储标识 | 已确认 | [ADR-0007 Q3](../adr/0007-file-storage.md#q3-uuid-与独立的-sha-256) |
+| 原子发布 | Atomic Publication | 使完整对象一次性可见且不覆盖已有对象 | 可见时可能仍在等待同步 | 已确认 | [ADR-0007 Q2](../adr/0007-file-storage.md#q2-原子发布与持久化确认) |
+| 持久性 | Durability | 在约定存储环境下，通过文件和必要目录同步确认写入可持久保存 | 发布后确认失败时，持久性仍可能未知 | 已确认 | [ADR-0007 Q2](../adr/0007-file-storage.md#q2-原子发布与持久化确认) |
+| 文件管理模块 | File Module | 后续管理文件业务元信息、权限并协调数据库与文件系统一致性的模块 | 个人科研资产范围仍见 Q07 | 规划 | [ADR-0007](../adr/0007-file-storage.md) |
+| 内容寻址存储 | Content-Addressable Storage、CAS | 通过内容哈希识别对象的存储方式 | 仅计算摘要不构成内容寻址或去重 | 规划 | [发展目标](../adr/0007-file-storage.md#未来发展目标) |

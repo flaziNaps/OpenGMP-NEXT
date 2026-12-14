@@ -10,6 +10,7 @@ Git 仓库是主要事实来源。先确定任务和版本，再选一条路径�
 | 需求分析、追问 | [术语与别名](GLOSSARY.md) → [功能清单](../智能建模平台功能模块清单v0.1.md)相关编号 | [实现状态](STATUS.md) → [未决问题](OPEN-QUESTIONS.md) |
 | 架构与服务归属 | [ADR 索引](../adr/README.md)中对应记录 | [工程约束](../../AGENTS.md)、[服务入口](../../cmd/) |
 | 身份与项目接口 | [中文接口说明](../../接口文档.md)对应章节 → [OpenAPI](../../api/openapi/platform-auth.yaml)对应路径 | [Platform 实现](../../internal/platform/)、[门户参考](../reference/identity-integration.md)（仅外部能力） |
+| 物理文件存储 | [ADR-0007](../adr/0007-file-storage.md) → [Storage 实现与验证](STATUS.md#storage-module) | [术语](GLOSSARY.md#文件存储)、[Q10 未决范围](OPEN-QUESTIONS.md#q10-文件与运行存储设计)、[未来发展目标](../adr/0007-file-storage.md#未来发展目标) |
 | 数据关系与实现核对 | [编号迁移](../../migrations/) → 对应模块的 repository | [单元测试](../../test/unit/)、[HTTP 集成测试](../../test/integration/platform/)中的预期行为 |
 | 开发与评审 | [AGENTS.md](../../AGENTS.md) → [规范索引](../standards/index.md) | [风格](../standards/guide.md)、[Go 风格决策](../standards/decisions.md)、[最佳实践](../standards/best-practices.md)、[评审](../standards/eng-practices/review/index.md) |
 
