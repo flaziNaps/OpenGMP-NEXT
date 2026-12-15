@@ -4,11 +4,11 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 
 ## 项目架构与进度
 
-项目采用单 Go Module 的 Monorepo 和粗粒度微服务架构。后端使用 Go 和 Gin，PostgreSQL 保存平台数据，Redis 管理会话。初期依赖基础设施通过 Docker Compose 启动。工作流编排计划使用 Conductor OSS，计算运行环境计划使用 Docker。
+项目采用单 Go Module 的 Monorepo 和粗粒度微服务架构。后端使用 Go 和 Gin，PostgreSQL 保存平台数据，Redis 管理会话。初期依赖基础设施通过 Docker Compose 启动。Conductor OSS 是候选编排引擎，Docker 计算运行环境仍在规划中，见[待评审方向](docs/knowledge/OPEN-QUESTIONS.md#平台级待评审方向)。
 
 | 服务 | 规划职责 | 当前状态 |
 | --- | --- | --- |
-| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集) |
+| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集)。[Model Module](docs/knowledge/STATUS.md#model-module) 支持[私有模型、版本、文件清单和项目引用](接口文档.md#私有模型) |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
 | Compute Service | 计算环境、执行节点与任务运行 | 已建立入口骨架 |
 
@@ -21,7 +21,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 | `cmd/` | Platform、Task 和 Compute 服务入口 |
 | `internal/` | 服务内部实现 |
 | `test/unit/` | 按模块组织的独立单元测试 |
-| `test/integration/platform/` | Platform 的认证、项目、文件与数据集 HTTP 集成测试及 Mock OIDC |
+| `test/integration/platform/` | Platform 的认证、项目、文件、数据集与模型 HTTP 集成测试及 Mock OIDC |
 | `pkg/` | 公共契约和客户端目录 |
 | `migrations/` | PostgreSQL 迁移 |
 | `api/openapi/` | OpenAPI 接口描述 |
@@ -37,7 +37,7 @@ cp -n .env.example .env
 docker compose up -d --wait postgres redis
 ```
 
-新数据库按顺序执行四个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
+新数据库按顺序执行五个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
 
 ```sh
 docker compose exec -T postgres sh -c \
@@ -52,9 +52,12 @@ docker compose exec -T postgres sh -c \
 docker compose exec -T postgres sh -c \
   'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < migrations/000004_create_datasets.up.sql
+docker compose exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < migrations/000005_create_models.up.sql
 ```
 
-升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。000004 是项目删除、文件删除和数据集接口的共同依赖。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集的数据库。
+升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。项目删除和文件删除依赖 000004 的数据集表及 000005 的模型表。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集或模型的数据库。
 
 ### 数据集配置
 
@@ -68,6 +71,19 @@ docker compose exec -T postgres sh -c \
 | DATA_MAX_DATASETS_PER_PROJECT | 100 | 每个项目引用数据集数 |
 
 调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量或容量，零新增字节仍检查项目引用数。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
+
+### 模型配置
+
+Platform 启动时读取以下正十进制 int64。未设置时使用默认值，非法配置阻止启动。
+
+| 变量 | 默认值 | 限制 |
+| --- | ---: | --- |
+| MODEL_MAX_MODELS_PER_USER | 1000 | 用户有效模型数 |
+| MODEL_MAX_VERSIONS_PER_MODEL | 100 | 模型有效版本数 |
+| MODEL_MAX_FILES_PER_VERSION | 1000 | 版本文件关联数 |
+| MODEL_MAX_VERSIONS_PER_PROJECT | 100 | 项目模型版本引用数 |
+
+降额保留存量，允许解除、替换和删除，禁止超限新增。模型只关联已有 File，不占用 Data 项目逻辑容量。版本标识上限固定为 64 字符。发布只冻结私有版本，运行与共享仍在规划中。见 [ADR-0010](docs/adr/0010-model-management.md) 和[私有模型](接口文档.md#私有模型)。
 
 ### 文件存储部署
 

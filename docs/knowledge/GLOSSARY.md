@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | OpenGMP-Next | OpenGMP-NEXT、OpenGMP（检索词） | 面向地理建模的智能平台 | 单称 OpenGMP 时按上下文核对版本，与外部门户 OpenGMS 区分 | 已确认 | [项目总览](../../README.md)、[模块名](../../go.mod) |
 | OpenGMS | OpenGMS Portal、门户 | 本平台接入的外部身份提供方 | 门户支持的登录方式不等同于平台已接入能力 | 已确认 | [接入参考](../reference/identity-integration.md)、[登录](../../接口文档.md#发起登录) |
-| 平台服务 | Platform Service | 承载身份、项目、私有文件、科研数据集及规划中的模型资源 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
+| 平台服务 | Platform Service | 承载身份、项目、私有文件、科研数据集及私有模型资源 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
 | 任务服务 | Task Service | 负责工作流编排、调度和状态跟踪的规划服务 | 与计算执行区分 | 规划 | [服务表](../../README.md#项目架构与进度) |
 | 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 服务入口仍为空 | 规划 | [服务表](../../README.md#项目架构与进度) |
 | 外部身份 | External identity、门户身份 | 由 `issuer` 和 `subject` 共同标识的门户身份 | 邮箱和旧系统标识不作为该组合键 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql) |
@@ -40,7 +40,7 @@
 
 ## 文件管理
 
-以下含义来自 [ADR-0008](../adr/0008-file-management.md)。数据库字段和状态约束见[迁移 000003](../../migrations/000003_create_files.up.sql)，后续模型见 [Q07、Q10](OPEN-QUESTIONS.md)。
+以下含义来自 [ADR-0008](../adr/0008-file-management.md)。数据库字段和状态约束见[迁移 000003](../../migrations/000003_create_files.up.sql)，运行占用见 [Q07、Q10](OPEN-QUESTIONS.md)。
 
 | 术语 | 英文检索词 | 项目含义与边界 |
 | --- | --- | --- |
@@ -83,3 +83,15 @@
 | 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，任务占用待设计 |
 | 数据集软删除 | Dataset Soft Delete | 无项目引用时保留元信息并标记删除，同事务解除文件关联，保留文件和用户用量 |
 | 数据集数量限制 | Dataset Count Limit | 每用户有效数据集默认最多 1000 个，另限每集文件数和每项目引用数，见[配置](../../internal/platform/config/data.go) |
+
+## 私有模型
+
+见 [ADR-0010](../adr/0010-model-management.md) 和[迁移 000005](../../migrations/000005_create_models.up.sql)。
+
+| 术语 | 英文检索词 | 项目含义与边界 |
+| --- | --- | --- |
+| 模型 | Model | 用户独立拥有的科研计算资源。MANAGED 托管文件，EXTERNAL 登记外部身份 |
+| 模型版本 | Model Version | UUID 标识一条版本记录。label 是模型内自定义标识，external_version_id 是可选的外部版本绑定 |
+| 私有版本发布 | DRAFT → PUBLISHED | 草稿通过完整性校验后冻结，可被项目引用。公开发布和运行就绪另行设计 |
+| 文件清单 | Manifest、Link | 文件关联 ID 标识清单项，File ID 标识本人文件，path 是版本内逻辑路径，与物理存储路径无关 |
+| 固定引用 | Project-Model Version | 项目绑定具体已发布版本 UUID，新增版本不会改变原引用 |

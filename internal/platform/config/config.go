@@ -22,6 +22,7 @@ const CallbackPath = "/api/v1/auth/callback"
 // Config 汇总服务监听地址、外部连接、门户登录和会话设置。
 type Config struct {
 	Data                                        Data
+	Model                                       Model
 	Env, HTTPAddr                               string
 	DatabaseURL, RedisAddr, RedisPassword       string
 	Issuer, ClientID, ClientSecret, RedirectURL string
@@ -75,6 +76,10 @@ func Load() (Config, error) {
 		*setting.dest = value
 	}
 	var err error
+	c.Model, err = LoadModel()
+	if err != nil {
+		return c, err
+	}
 	c.Data, err = LoadData()
 	if err != nil {
 		return c, err

@@ -97,6 +97,10 @@ func (r repository) delete(ctx context.Context, ownerID string, id pgtype.UUID) 
  WHERE pd.project_id=$1 ORDER BY d.id FOR UPDATE OF d`, id); err != nil {
 			return err
 		}
+		// 项目行锁阻止并发新增，解除引用不需要反向锁定模型。
+		if _, err = tx.Exec(ctx, "DELETE FROM project_model_versions WHERE project_id=$1", id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, "DELETE FROM project_datasets WHERE project_id=$1", id)
 		return err
 	})

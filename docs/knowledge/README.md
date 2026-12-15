@@ -17,6 +17,8 @@ Git 仓库是主要事实来源。先确定任务和版本，再选一条路径�
 | 生命周期与引用保护 | [数据集](../adr/0009-data-management.md#领域与生命周期) → [文件](../adr/0008-file-management.md) | [Data 写入](../../internal/platform/data/writes.go)、[File 删除](../../internal/platform/file/repository.go)、[Project 删除](../../internal/platform/project/repository.go) |
 | 项目逻辑容量与数量限制 | [ADR-0009](../adr/0009-data-management.md#容量与准入) → [配置](../../internal/platform/config/data.go) | [准入](../../internal/platform/data/service.go)、[聚合](../../internal/platform/data/repository.go)、[并发测试](../../test/integration/platform/data_concurrency_test.go) |
 | Data 实现与验证 | [STATUS](STATUS.md#data-module) → [源码](../../internal/platform/data/) → [迁移](../../migrations/000004_create_datasets.up.sql) | [单元](../../test/unit/data/)、[集成](../../test/integration/platform/data_test.go)、[未来目标](../adr/0009-data-management.md#未来发展目标) |
+| 私有模型与项目版本引用 | [ADR-0010](../adr/0010-model-management.md) → [术语](GLOSSARY.md#私有模型) → [实现与验证](STATUS.md#model-module) | [接口](../../接口文档.md#私有模型)、[OpenAPI](../../api/openapi/platform-auth.yaml)、[迁移](../../migrations/000005_create_models.up.sql)、[延期目标](../adr/0010-model-management.md#未来发展目标) |
+| 计算、独立建模空间与工作流 | [平台级待评审方向](OPEN-QUESTIONS.md#平台级待评审方向) | [服务边界](../adr/0002-services.md)、[两条建模路线](../adr/0006-project-types.md) |
 | 数据关系与实现核对 | [编号迁移](../../migrations/) → 对应模块的 repository | [单元测试](../../test/unit/)、[HTTP 集成测试](../../test/integration/platform/)中的预期行为 |
 | 开发与评审 | [AGENTS.md](../../AGENTS.md) → [规范索引](../standards/index.md) | [风格](../standards/guide.md)、[Go 风格决策](../standards/decisions.md)、[最佳实践](../standards/best-practices.md)、[评审](../standards/eng-practices/review/index.md) |
 

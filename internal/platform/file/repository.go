@@ -164,7 +164,7 @@ func (r repository) markFailure(ctx context.Context, op operation) error {
 	return err
 }
 
-// beginDelete 与数据集关联共用文件行锁。等待结束后用新快照检查引用，
+// beginDelete 与数据集、模型版本关联共用文件行锁。等待结束后用新快照检查引用，
 // 仅在删除意图提交成功后才允许调用方删除对象。
 func (r repository) beginDelete(ctx context.Context, owner, id string) (operation, error) {
 	op := operation{owner: owner, id: id, status: "DELETING"}
@@ -173,7 +173,8 @@ func (r repository) beginDelete(ctx context.Context, owner, id string) (operatio
 			return err
 		}
 		var linked bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM dataset_files WHERE file_id=$1::text::uuid)`, id).Scan(&linked); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM dataset_files WHERE file_id=$1::text::uuid)
+ OR EXISTS(SELECT FROM model_version_files WHERE file_id=$1::text::uuid)`, id).Scan(&linked); err != nil {
 			return err
 		}
 		if linked {

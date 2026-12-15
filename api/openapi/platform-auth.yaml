@@ -247,7 +247,7 @@ paths:
         - $ref: '#/components/parameters/ProjectCSRFToken'
       responses:
         '204':
-          description: 项目已软删除并解除所有数据集引用，保留数据集与文件。
+          description: 项目已软删除并解除所有数据集与模型版本引用，保留数据集、模型及文件。
         '400':
           $ref: '#/components/responses/ProjectBadRequest'
         '401':
@@ -387,7 +387,7 @@ paths:
         '503': {$ref: '#/components/responses/FileError'}
     delete:
       operationId: deleteFile
-      description: 仅所有者可删除 READY 文件。存在数据集关联时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
+      description: 仅所有者可删除 READY 文件。存在数据集或模型版本关联时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -740,6 +740,405 @@ paths:
         '404': {$ref: '#/components/responses/DataNotFound'}
         '500': {$ref: '#/components/responses/ProjectInternalError'}
         '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models:
+    post:
+      operationId: createModel
+      summary: 登记私有模型
+      description: 默认每用户 1000 个有效模型。同一用户的有效外部来源先判重再检查名额，重复登记保留原展示信息。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateModel'}
+      responses:
+        '201':
+          description: 登记私有模型成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Model'}
+        '200':
+          description: 本人已登记同一外部来源，返回已有模型。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Model'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    get:
+      operationId: listModels
+      summary: 检索本人的有效模型
+      description: 按 updated_at、id 降序。仅列表支持分页，未知或重复查询参数返回 400。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+        - {name: q, in: query, description: 去首尾空白后在名称、描述、分类、标签中搜索不区分大小写的字面子串，空串不筛选, schema: {type: string, maxLength: 128}}
+      responses:
+        '200':
+          description: 检索本人的有效模型成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelPage'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getModel
+      summary: 查看模型
+      responses:
+        '200':
+          description: 查看模型成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Model'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    patch:
+      operationId: updateModel
+      summary: 修改展示信息
+      description: 仅可修改展示字段。所有者、类型、提供方及外部模型 ID 不可改。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateModel'}
+      responses:
+        '200':
+          description: 修改展示信息成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Model'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    delete:
+      operationId: deleteModel
+      summary: 软删除无项目引用的模型及全部版本
+      description: 任何有效版本被项目引用时返回 409。软删除全部有效版本并解除清单关联，保留原文件与外部实体。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 成功，无响应体。}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}/versions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: createModelVersion
+      summary: 创建草稿版本
+      description: 创建 DRAFT。默认每模型 100 个有效版本，标识去首尾空白后在同模型内唯一，软删除保留标识。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateModelVersion'}
+      responses:
+        '201':
+          description: 创建草稿版本成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersion'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    get:
+      operationId: listModelVersions
+      summary: 按更新时间和 ID 降序列出版本
+      description: 按版本 updated_at、id 降序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 按更新时间和 ID 降序列出版本成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersionPage'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}/versions/{versionId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getModelVersion
+      summary: 查看模型版本
+      responses:
+        '200':
+          description: 查看模型版本成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersion'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    patch:
+      operationId: updateModelVersion
+      summary: 修改草稿
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateModelVersion'}
+      responses:
+        '200':
+          description: 修改草稿成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersion'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    delete:
+      operationId: deleteModelVersion
+      summary: 软删除未被引用的版本并解除文件关联
+      description: 项目仍引用时返回 409。软删除解除清单关联，保留 File。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 成功，无响应体。}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}/versions/{versionId}/publish:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: publishModelVersion
+      summary: 校验资源并冻结草稿，保持私有
+      description: 无请求体。仅 DRAFT 可发布。MANAGED 至少一个文件，EXTERNAL 须有提供方和模型 ID，可无文件。复核路径与本人 READY 文件后转 PUBLISHED，冻结版本与清单。发布不表示可运行或通过科学验证。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '200':
+          description: 校验资源并冻结草稿，保持私有成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersion'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}/versions/{versionId}/files:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listModelFiles
+      summary: 按路径升序列出文件关联
+      description: 按路径 UTF-8 字节升序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 按路径升序列出文件关联成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelFilePage'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    post:
+      operationId: addModelFile
+      summary: 向草稿添加文件关联
+      description: 仅草稿可关联本人 READY 文件。默认每版本最多 1000 项，同一文件可用于多个路径。关联不增加项目数据容量。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelFileInput'}
+      responses:
+        '201':
+          description: 向草稿添加文件关联成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelFile'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/models/{id}/versions/{versionId}/files/{linkId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: linkId, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: replaceModelFile
+      summary: 替换草稿的一项关联和路径
+      description: 仅草稿可替换。保留关联 ID，按替换后的清单检查路径和冲突。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelFileInput'}
+      responses:
+        '200':
+          description: 替换草稿的一项关联和路径成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelFile'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    delete:
+      operationId: removeModelFile
+      summary: 移除草稿的一项关联
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 成功，无响应体。}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/projects/{id}/model-versions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listProjectModelVersions
+      summary: 按引用时间和版本 ID 降序列出项目引用
+      description: 按引用创建时间、版本 id 降序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 按引用时间和版本 ID 降序列出项目引用成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelVersionPage'}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    post:
+      operationId: attachModelVersion
+      summary: 幂等引用已发布版本
+      description: 限本人已发布版本，允许同一模型多个版本。默认每项目 100 个版本，重复引用即使满额仍返回 204。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelReference'}
+      responses:
+        '204': {description: 成功，无响应体。}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/projects/{id}/model-versions/{versionId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: versionId, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: detachModelVersion
+      summary: 解除项目引用
+      description: 解除不存在的关联返回 404 model_version_not_found，解除成功保留版本。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 成功，无响应体。}
+        '400': {$ref: '#/components/responses/ModelBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/ModelNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
   /healthz:
     get:
       operationId: health
@@ -757,7 +1156,7 @@ paths:
       security: []
       responses:
         '200':
-          description: PostgreSQL 用户表、项目表、文件及数据集相关表和 Redis 就绪。
+          description: PostgreSQL 用户表、项目表、文件、数据集及模型相关表和 Redis 就绪。
           content:
             application/json:
               schema:
@@ -801,6 +1200,21 @@ components:
       schema:
         type: string
   responses:
+    ModelBadRequest:
+      description: invalid_model_request 或 invalid_model_parameters。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    ModelNotFound:
+      description: model_not_found、model_version_not_found、file_not_found 或 project_not_found。包含不可见、已删除或关联不存在。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    ModelConflict:
+      description: model_version_state_conflict、model_path_conflict、model_version_referenced、model_version_label_conflict、model_version_incomplete、model_limit_exceeded、model_version_limit_exceeded、model_file_limit_exceeded 或 project_model_version_limit_exceeded。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
     DataBadRequest:
       description: invalid_dataset_request 表示请求结构无效，invalid_dataset_parameters 表示字段值、UUID 或查询参数无效。
       content:
@@ -1136,5 +1550,135 @@ components:
           maxItems: 100
           items: {$ref: '#/components/schemas/DatasetFile'}
         total: {type: integer, format: int64, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}
+    CreateModel:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      oneOf:
+        - properties:
+            type: {enum: [MANAGED]}
+          not:
+            anyOf:
+              - required: [provider]
+              - required: [external_model_id]
+              - required: [source_url]
+        - required: [provider, external_model_id]
+          properties:
+            type: {enum: [EXTERNAL]}
+            provider: {type: string, minLength: 1}
+            external_model_id: {type: string, minLength: 1}
+      properties:
+        type: {type: string, enum: [MANAGED, EXTERNAL]}
+        name: {type: string, maxLength: 128, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        category: {type: string, maxLength: 128}
+        tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
+        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
+        provider: {type: string, maxLength: 128}
+        external_model_id: {type: string, maxLength: 512}
+    UpdateModel:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, maxLength: 128, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        category: {type: string, maxLength: 128}
+        tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
+        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
+    Model:
+      type: object
+      additionalProperties: false
+      required: [id, type, name, description, category, tags, source_url, provider, external_model_id, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string, enum: [MANAGED, EXTERNAL]}
+        name: {type: string, maxLength: 128, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        category: {type: string, maxLength: 128}
+        tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
+        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
+        provider: {type: string, maxLength: 128}
+        external_model_id: {type: string, maxLength: 512}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CreateModelVersion:
+      type: object
+      additionalProperties: false
+      required: [label]
+      properties:
+        label: {type: string, maxLength: 64, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
+    UpdateModelVersion:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        label: {type: string, maxLength: 64, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
+    ModelVersion:
+      type: object
+      additionalProperties: false
+      required: [id, model_id, label, description, external_version_id, status, created_at, updated_at, published_at]
+      properties:
+        id: {type: string, format: uuid}
+        model_id: {type: string, format: uuid}
+        label: {type: string, maxLength: 64, minLength: 1}
+        description: {type: string, maxLength: 4096}
+        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
+        status: {type: string, enum: [DRAFT, PUBLISHED]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        published_at: {type: string, format: date-time, nullable: true}
+    ModelFileInput:
+      type: object
+      additionalProperties: false
+      required: [file_id, path]
+      properties:
+        file_id: {type: string, format: uuid}
+        path: {type: string, maxLength: 1024, minLength: 1, description: 最多 1024 UTF-8 字节，按字节区分大小写。斜杠分段，禁空段、段首尾空白、段末点、反斜杠、冒号、百分号、控制字符、Unicode 格式字符和替换符。禁止重复及文件与目录冲突。}
+    ModelFile:
+      type: object
+      additionalProperties: false
+      required: [id, file_id, path]
+      properties:
+        id: {type: string, format: uuid}
+        file_id: {type: string, format: uuid}
+        path: {type: string, maxLength: 1024, minLength: 1, description: 最多 1024 UTF-8 字节，按字节区分大小写。斜杠分段，禁空段、段首尾空白、段末点、反斜杠、冒号、百分号、控制字符、Unicode 格式字符和替换符。禁止重复及文件与目录冲突。}
+    ModelReference:
+      type: object
+      additionalProperties: false
+      required: [model_version_id]
+      properties:
+        model_version_id: {type: string, format: uuid}
+    ModelPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Model'}}
+        total: {type: integer, format: int64}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}
+    ModelFilePage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ModelFile'}}
+        total: {type: integer, format: int64}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}
+    ModelVersionPage:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ModelVersion'}}
+        total: {type: integer, format: int64}
         limit: {type: integer, minimum: 1, maximum: 100}
         offset: {type: integer, format: int64, minimum: 0}

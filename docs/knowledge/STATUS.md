@@ -2,7 +2,7 @@
 
 [返回索引](README.md) · [原始功能清单](../智能建模平台功能模块清单v0.1.md) · [架构记录](../adr/README.md)
 
-原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目以 `023a546` 为基线，03-C 增量见 [Data Module](#data-module)。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
+原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目以 `023a546` 为基线，03-C 与 04-A 增量分别见 [Data Module](#data-module) 与 [Model Module](#model-module)。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
 
 ## 按模块查
 
@@ -14,7 +14,8 @@
 | Platform 物理文件存储 | 已实现 | [Storage Module](#storage-module) 提供独立的 Linux 本地对象操作，已接入 Platform 启动流程 |
 | Platform 私有文件 | 已实现 | [File Module](#file-module) 支持私有文件上传、分页查询、改名、下载、删除和用户配额管理 |
 | Platform 科研数据集 | 已实现 | [Data Module](#data-module) 管理个人数据集、项目引用、逻辑容量和引用保护 |
-| Platform 资产、模型、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、model、cases、process 仅占位 |
+| Platform 私有模型 | 已实现，限定环境验收通过 | [Model Module](#model-module) 管理模型、版本、清单和固定引用 |
+| Platform 资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
 | Task、Compute | 仅有工程骨架 | [Task](../../cmd/task/main.go)、[Compute](../../cmd/compute/main.go) 的 main 为空。编排和计算选型见 Q06 |
 
 ## 按产品编号查
@@ -26,19 +27,21 @@
 | S01、S02 | 规划中 | 首页及建模中心页面未见实现 |
 | S03 | 部分实现 | [项目接口](../../接口文档.md#项目管理)支持两类项目创建与查询，未见模式选择页面及进入空间的逻辑 |
 | W01 | 部分实现 | 上述项目模块支持列表、详情、改名及软删除，未见工作台页面、归档和空间恢复 |
-| X04 | 部分实现 | [认证中间件](../../internal/platform/auth/middleware.go)与项目、文件、数据集所有权限制已存在，未见团队共享 |
+| X04 | 部分实现 | [认证中间件](../../internal/platform/auth/middleware.go)与项目、文件、数据集、模型所有权限制已存在，未见团队共享 |
 | X05 | 部分实现 | [项目存储](../../internal/platform/project/repository.go)只体现私人项目数据隔离，不能据此认定计算任务隔离、限额或并发规模 |
-| R01、R02、R03、R06、R07、R08 | 规划中 | 资源中心及环境接入，接口与接入范围见 Q07、Q09 |
+| R01、R06、R07、R08 | 规划中 | 资源中心及环境接入，接口与接入范围见 Q07、Q09 |
+| R02、R03 | 规划中 | 可复用私有检索、详情和指定版本引用，未接门户、公共目录和输入输出规范 |
 | R04 | 规划中 | 来源链接仅为元信息，未实现数据平台导航、外部 API 接入或自动下载 |
 | R05 | 规划中 | 可复用 W04 后端，未实现资源中心入口、跳转或预览页面 |
 | H01、H02、H03、H04、H05、H06、H07 | 规划中 | Harness 实际建模过程未见实现 |
 | G01、G02、G03、G04、G05、G06、G07、G08、G09 | 规划中 | GEE 工作空间与工作流未见实现 |
 | C01、C02 | 规划中 | 案例列表与详情仅有产品描述 |
-| W02、W03、W05、W06、W07 | 规划中 | 个人资产入口与管理，边界见 Q07 |
+| W02、W05、W06、W07 | 规划中 | 个人资产入口与管理，边界见 Q07 |
+| W03、X03 | 部分实现 | [私有模型](#model-module)支持版本管理、发布与查看项目引用。缺个人页面、模型构建、镜像和输入输出绑定 |
 | W04 | 部分实现 | [私有文件](#file-module)支持个人文件列表、元信息、改名、下载与持久化。[Data](#data-module)支持数据集列表、来源与元信息管理、项目引用。缺项目文件导入流程、预览和资产页面 |
 | X01 | 部分实现 | 具备文件上传、下载与持久化，可绑定数据集并列出项目引用及每集文件。未提供项目级汇总文件清单、前端页面或外部数据平台接入 |
 | W08 | 待确认 | 独立任务页待定，和 X02 的基础任务能力分开 |
-| X02、X03、X09 | 规划中 | 任务、模型绑定及大模型配置。方案与指标见 Q06 至 Q10 |
+| X02、X09 | 规划中 | 任务及大模型配置。方案与指标见 Q06 至 Q10 |
 | X06 | 规划中 | 项目引用和本地文件读取未覆盖跨节点传输、分布式计算、本地独立建模与计算环境配置 |
 | X07 | 部分实现 | 流式 I/O、Range、文件配额、并发和磁盘保护已有后端实现。项目按唯一 File ID 计量，默认上限 5 GB。地理数据解析展示、生产容量与性能验收仍缺 |
 | X08 | 规划中 | Data 仅管理科研资产引用，File 补偿仅覆盖用户文件。镜像复用、缓存、计算中间结果管理及运行结果持久化策略待定 |
@@ -66,11 +69,11 @@
 03-B 的[后端源码](../../internal/platform/file/)、迁移、接口契约和测试已随 `023a546` 提交。文件归本地用户所有，项目引用和项目逻辑容量由 [03-C](#data-module) 实现。设计决策见 [ADR-0008](../adr/0008-file-management.md)。
 
 - [服务启动](../../internal/platform/server.go)在独占 Storage 并恢复临时区后调用 [file.New](../../internal/platform/file/service.go)，完成恢复才开放路由。[Local 扩展](../../internal/platform/storage/capabilities_linux.go)提供 Bind、Available、OpenSeek，保留原 [Storage 接口](../../internal/platform/storage/storage.go)。File 通过对象接口访问，无需物理路径。
-- [迁移 000003](../../migrations/000003_create_files.up.sql)用 file_storage 配对数据库与对象区，file_usage 记录每用户已用和预留，files 保存独立 UUID、唯一存储键、元信息、摘要和五态历史。000004 另建业务关联表，尚无任务占用记录。
+- [迁移 000003](../../migrations/000003_create_files.up.sql)用 file_storage 配对数据库与对象区，file_usage 记录每用户已用和预留，files 保存独立 UUID、唯一存储键、元信息、摘要和五态历史。000004 和 000005 另建业务关联表，尚无任务占用记录。
 - [八个路由](../../internal/platform/file/handler.go)以 `/api/v1/files` 为基址。根路径 POST 上传、GET 分页，GET `/quota` 查容量，`/{id}` 支持 GET、PATCH 改名、DELETE，`/{id}/content` 支持 GET 流式下载及单区间、HEAD。详见[中文契约](../../接口文档.md#私有文件)和 [OpenAPI](../../api/openapi/platform-auth.yaml)。
 - [会话中间件](../../internal/platform/auth/middleware.go)校验账号，写请求检查 Origin 和 CSRF。以本地用户 UUID 限定所有权，跨用户查询返回 404。正常访问仅限 READY，不返回存储键。[SQL](../../internal/platform/file/repository.go)在共享行锁内打开读取句柄并核对大小，释放锁后传输，删除不打断已有读取。
 - [上传](../../internal/platform/file/upload.go)在读取首个 part 前检查进程名额与磁盘可用空间，保守扣除安全余量和在途额度，超限拒绝。校验名称后，reserve 在 PostgreSQL 同事务条件更新容量并登记 UPLOADING。可选 X-File-Size 指定上限，缺省按单文件上限预留。文件直接流入 Storage，完整请求通过后 settle 按旧状态条件转 READY，释放预留并计入实长。
-- [补偿与恢复](../../internal/platform/file/service.go)在提交不明时通过 lockState 加锁重查，保护 READY。未确认上传清理后转 FAILED 并释放预留，已标记键冲突的对象不删。beginDelete 仅将本人 READY 转为 DELETING，物理删除确认后转 DELETED 并扣减已用。未能确认清理时保留状态与占用。重启独占处理遗留上传和删除，前后核对计量，配对、核对或恢复失败则停止启动。无在线重试器，03-C 已接入数据集引用保护。非上传超时的错误契约见 [Q14](OPEN-QUESTIONS.md)。
+- [补偿与恢复](../../internal/platform/file/service.go)在提交不明时通过 lockState 加锁重查，保护 READY。未确认上传清理后转 FAILED 并释放预留，已标记键冲突的对象不删。beginDelete 仅将本人 READY 转为 DELETING，物理删除确认后转 DELETED 并扣减已用。未能确认清理时保留状态与占用。重启独占处理遗留上传和删除，前后核对计量，配对、核对或恢复失败则停止启动。无在线重试器，03-C 已接入数据集引用保护，04-A 新增[模型清单保护](#model-module)。非上传超时的错误契约见 [Q14](OPEN-QUESTIONS.md)。
 
 [配置加载](../../internal/platform/config/file.go)的 `STORAGE_ROOT` 缺省为 `/srv/opengmp/storage`，[开发模板](../../.env.example)改用用户目录。数据库和存储根须成套备份，见[部署说明](../../README.md#文件存储部署)。容量单位为十进制字节。
 
@@ -127,6 +130,22 @@
 **03-C 开发报告转述**（工作区根目录《开发报告.md》第 2、10、11 节）。同版本系统、Go、PostgreSQL、Redis 与 Mock OIDC，启用 TEST_FILE_LARGE=1。报告称最终单元 20、全仓 51、race 51、集成 31 项顶层测试分别通过，均无跳过，vet 无诊断。首次 CSRF 夹具错误已修正，race 首次未启用 cgo，随后用 GCC 13 重跑。03-C-K 未复跑全仓、race、vet 及大文件往返。
 
 **边界**　未验证 Compose 17/8、正式门户、Data 提交回包丢失、生产规模及长期锁竞争与性能。提交结果不明时需重查。无前端页面、正式版本与完整科研复现、外部数据接入、地理解析与可视化、分布式访问、Task 占用或 Compute 结果管理。见[未来目标](../adr/0009-data-management.md#未来发展目标)与 [Q07、Q10、Q14](OPEN-QUESTIONS.md)。
+
+## Model Module
+
+**Phase 04-A · PASS WITH LIMITATIONS**　2026-12-15 独立验收本地 master 的 `f8efed4` 加未提交工作区。私有资源管理范围已实现，隔离环境回归通过。正式部署组合与长期负载未验证。需求边界见 [ADR-0010](../adr/0010-model-management.md)，逐项证据见[知识库报告](../../知识库报告.md)。
+
+- [路由](../../internal/platform/model/handler.go)接入 [Platform](../../internal/platform/auth/handler.go)，18 项[操作](../../接口文档.md#私有模型)覆盖个人登记、检索、草稿、发布、清单和项目引用。沿用 OIDC、Redis 会话、本地用户、Origin 与 CSRF。GET 用只读 REPEATABLE READ，写入用 READ COMMITTED。
+- 在 000004 后执行[迁移 000005](../../migrations/000005_create_models.up.sql)。models 按用户和外部来源对有效登记建部分唯一索引。model_versions 对模型与标识全表唯一，检查状态与发布时间一致。model_version_files 以版本和路径防重，project_model_versions 以项目和版本为主键，均有反向索引。两级实体软删除，解除关系直接删关联行。/readyz 检查表和必要列，不能验证索引齐全。
+- [校验](../../internal/platform/model/validation.go)限制可写字段与逻辑路径。[服务](../../internal/platform/model/service.go)和[写入](../../internal/platform/model/writes.go)按需锁用户、项目、模型、版本、文件。先锁父行再计数，重复外部登记与重复项目引用先于限额判断。版本变更共用草稿检查，发布复核清单、按 UUID 升序锁本人 READY 文件并条件更新。冻结和所有权依赖服务写入协议。
+- [Project 删除](../../internal/platform/project/repository.go)同事务解除两类引用。[File 删除](../../internal/platform/file/repository.go)锁文件后另句检查数据集与版本清单，草稿也受保护。[Data 计量](../../internal/platform/data/repository.go)仍只看数据集。Model 不直接操作 Storage，不复制文件或远程模型。
+- [启动配置](../../internal/platform/config/model.go)的四项正整数默认值与降额行为见[模型配置](../../README.md#模型配置)。沿用 PostgreSQL、Redis、OIDC 与 File 的 Linux 本地独占目录，升级须停旧写入端并按序迁移，见[本地开发](../../README.md#本地开发)。
+
+### Model 验证
+
+Go 1.27.4、PostgreSQL 16.16、Redis 7.0.15、Mock OIDC。独立复跑[单测](../../test/unit/model/model_test.go) 2 项、[集成](../../test/integration/platform/model_test.go)含[并发](../../test/integration/platform/model_concurrency_test.go)共 6 项顶层测试通过。全量集成 37 项顶层通过，无跳过，含大文件往返。全仓测试、race、vet 通过。另将 12 个并发场景及临时补测的双重引用、越权清单操作、路径竞争等各复跑三轮通过。
+
+未验证 Compose 17/8、正式门户、生产迁移与高并发吞吐。同模型写入串行，清单修改读取整个版本。下一步候选为复核部署组合、补入跨模块回归及评估锁等待。输入输出、封装、运行、共享与任务占用见[延期目标](../adr/0010-model-management.md#未来发展目标)，架构候选见[未决问题](OPEN-QUESTIONS.md#平台级待评审方向)。
 
 ## 已有验证信息
 
