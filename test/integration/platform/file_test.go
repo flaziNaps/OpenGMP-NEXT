@@ -35,6 +35,7 @@ type fileFixture struct {
 	client      *http.Client
 	headers     http.Header
 	base, owner string
+	reloadData  func(*testing.T)
 }
 
 type faultStore struct {
@@ -92,10 +93,18 @@ func filesApp(t *testing.T, change func(*config.File)) *fileFixture {
 	store := &faultStore{Local: o}
 	service, err := file.New(t.Context(), db, store, cfg, slog.Default())
 	checkFile(t, err)
-	app := startAppWithPortal(t, db, rdb, mockPortal(t), 999, true, service)
+	portal := mockPortal(t)
+	app := startAppWithPortal(t, db, rdb, portal, 999, true, service)
 	c := browser(t)
 	owner, h := loginProjectUser(t, app, c, "project-user-a")
-	return &fileFixture{db, store, service, cfg, app, c, h, app.server.URL + "/api/v1/files", owner}
+	f := &fileFixture{db, store, service, cfg, app, c, h, app.server.URL + "/api/v1/files", owner, nil}
+	f.reloadData = func(t *testing.T) {
+		f.app = startAppWithPortal(t, db, rdb, portal, 999, true, service)
+		f.base = f.app.server.URL + "/api/v1/files"
+		f.client = browser(t)
+		f.owner, f.headers = loginProjectUser(t, f.app, f.client, "project-user-a")
+	}
+	return f
 }
 
 func formFile(name, body, extra string) (string, string) {

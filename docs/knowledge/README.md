@@ -12,7 +12,11 @@ Git 仓库是主要事实来源。先确定任务和版本，再选一条路径�
 | 身份与项目接口 | [中文接口说明](../../接口文档.md)对应章节 → [OpenAPI](../../api/openapi/platform-auth.yaml)对应路径 | [Platform 实现](../../internal/platform/)、[门户参考](../reference/identity-integration.md)（仅外部能力） |
 | 物理文件存储 | [ADR-0007](../adr/0007-file-storage.md) → [Storage 实现与验证](STATUS.md#storage-module) | [术语](GLOSSARY.md#文件存储)、[Q10 未决范围](OPEN-QUESTIONS.md#q10-文件与运行存储设计)、[未来发展目标](../adr/0007-file-storage.md#未来发展目标) |
 | 私有文件与容量 | [ADR-0008](../adr/0008-file-management.md) → [状态机与容量术语](GLOSSARY.md#文件管理) → [实现、迁移与测试](STATUS.md#file-module) | [文件 API](../../接口文档.md#私有文件)、[OpenAPI](../../api/openapi/platform-auth.yaml)、[File](../../internal/platform/file/)、[Storage 接口](../../internal/platform/storage/storage.go) |
-| Data 开发前 | [Q07 个人资产](OPEN-QUESTIONS.md#q07-个人科研资产管理范围) → [Q10 引用与容量](OPEN-QUESTIONS.md#q10-文件与运行存储设计) | [W04、X01、X06 至 X08 进度](STATUS.md#按产品编号查)、[File 未来目标](../adr/0008-file-management.md#未来发展目标) |
+| Data 领域设计 | [ADR-0009](../adr/0009-data-management.md) → [术语](GLOSSARY.md#科研数据集) | [Q07 个人资产](OPEN-QUESTIONS.md#q07-个人科研资产管理范围)、[Q10 运行存储](OPEN-QUESTIONS.md#q10-文件与运行存储设计) |
+| 数据集与项目引用接口 | [中文契约](../../接口文档.md#科研数据集) → [OpenAPI](../../api/openapi/platform-auth.yaml) | [Data 路由](../../internal/platform/data/handler.go)、[参数](../../internal/platform/data/validation.go) |
+| 生命周期与引用保护 | [数据集](../adr/0009-data-management.md#领域与生命周期) → [文件](../adr/0008-file-management.md) | [Data 写入](../../internal/platform/data/writes.go)、[File 删除](../../internal/platform/file/repository.go)、[Project 删除](../../internal/platform/project/repository.go) |
+| 项目逻辑容量与数量限制 | [ADR-0009](../adr/0009-data-management.md#容量与准入) → [配置](../../internal/platform/config/data.go) | [准入](../../internal/platform/data/service.go)、[聚合](../../internal/platform/data/repository.go)、[并发测试](../../test/integration/platform/data_concurrency_test.go) |
+| Data 实现与验证 | [STATUS](STATUS.md#data-module) → [源码](../../internal/platform/data/) → [迁移](../../migrations/000004_create_datasets.up.sql) | [单元](../../test/unit/data/)、[集成](../../test/integration/platform/data_test.go)、[未来目标](../adr/0009-data-management.md#未来发展目标) |
 | 数据关系与实现核对 | [编号迁移](../../migrations/) → 对应模块的 repository | [单元测试](../../test/unit/)、[HTTP 集成测试](../../test/integration/platform/)中的预期行为 |
 | 开发与评审 | [AGENTS.md](../../AGENTS.md) → [规范索引](../standards/index.md) | [风格](../standards/guide.md)、[Go 风格决策](../standards/decisions.md)、[最佳实践](../standards/best-practices.md)、[评审](../standards/eng-practices/review/index.md) |
 

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/data"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/project"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
@@ -67,6 +68,7 @@ func Router(cfg config.Config, client *Client, pool *pgxpool.Pool, rdb *redis.Cl
 	router.GET(mePath, h.me)
 	router.POST("/api/v1/auth/logout", h.logout)
 	project.Register(router.Group("/api/v1/projects"), pool, h.projectEndpoint)
+	data.Register(router.Group("/api/v1"), pool, cfg.Data, CurrentUserID, h.databaseFailure)
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	router.GET("/readyz", h.ready)
 	return router
@@ -77,7 +79,7 @@ func (h *handler) ready(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 	if h.repo.Ready(ctx) != nil || project.Ready(ctx, h.pool) != nil ||
-		file.Ready(ctx, h.pool) != nil || h.redis.Ping(ctx).Err() != nil {
+		data.Ready(ctx, h.pool) != nil || file.Ready(ctx, h.pool) != nil || h.redis.Ping(ctx).Err() != nil {
 		h.fail(c, http.StatusServiceUnavailable, "not_ready")
 		return
 	}

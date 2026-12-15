@@ -247,7 +247,7 @@ paths:
         - $ref: '#/components/parameters/ProjectCSRFToken'
       responses:
         '204':
-          description: 项目已软删除，响应无内容。
+          description: 项目已软删除并解除所有数据集引用，保留数据集与文件。
         '400':
           $ref: '#/components/responses/ProjectBadRequest'
         '401':
@@ -387,7 +387,7 @@ paths:
         '503': {$ref: '#/components/responses/FileError'}
     delete:
       operationId: deleteFile
-      description: 仅所有者可删除 READY 文件。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
+      description: 仅所有者可删除 READY 文件。存在数据集关联时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -462,6 +462,284 @@ paths:
         '404': {description: 文件不存在、不可用或非本人所有。}
         '500': {description: 读取失败。}
         '503': {description: 服务不可用。}
+  /api/v1/datasets:
+    post:
+      operationId: createDataset
+      summary: 创建个人数据集与初始文件关联
+      description: 必须指定至少一个本人 READY 文件。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateDataset'}
+      responses:
+        '201':
+          description: 创建个人数据集与初始文件关联成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dataset'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    get:
+      operationId: listDatasets
+      summary: 分页列出个人数据集
+      description: 按 updated_at 和 id 降序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 分页列出个人数据集成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DatasetPage'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/datasets/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getDataset
+      summary: 查询个人数据集
+      responses:
+        '200':
+          description: 查询个人数据集成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dataset'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    patch:
+      operationId: updateDataset
+      summary: 修改科研元信息
+      description: 仅更新提供的字段，项目引用期间也可修改。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateDataset'}
+      responses:
+        '200':
+          description: 修改科研元信息成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dataset'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    delete:
+      operationId: deleteDataset
+      summary: 软删除未被引用的数据集
+      description: 同时解除全部文件关联，保留文件。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/datasets/{id}/files:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listDatasetFiles
+      summary: 分页列出关联文件
+      description: 按文件 UUID 升序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 分页列出关联文件成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DatasetFilePage'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    post:
+      operationId: addDatasetFiles
+      summary: 批量添加已有文件
+      description: 已关联文件导致整批冲突。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DatasetFiles'}
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    put:
+      operationId: replaceDatasetFiles
+      summary: 原子替换全部关联文件
+      description: 允许与原集合重叠，禁止空集合。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DatasetFiles'}
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/datasets/{id}/files/{fileId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: fileId, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: removeDatasetFile
+      summary: 移除一个文件关联
+      description: 禁止移除最后一个文件。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/projects/{id}/datasets:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listProjectDatasets
+      summary: 分页列出项目引用的数据集
+      description: 按数据集 updated_at 和 id 降序。
+      parameters:
+        - $ref: '#/components/parameters/DataLimit'
+        - $ref: '#/components/parameters/DataOffset'
+      responses:
+        '200':
+          description: 分页列出项目引用的数据集成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DatasetPage'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+    post:
+      operationId: attachProjectDataset
+      summary: 为项目引用一个数据集
+      description: 重复引用返回 409。按项目内唯一文件编号计量，降额后允许零增量，仍检查引用数。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      requestBody:
+        required: true
+        description: 单个 UTF-8 JSON 对象，最多 256 KiB，拒绝重复或未知字段和 null。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DatasetReference'}
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '409': {$ref: '#/components/responses/DataConflict'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/projects/{id}/datasets/{datasetId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: datasetId, in: path, required: true, schema: {type: string, format: uuid}}
+    delete:
+      operationId: detachProjectDataset
+      summary: 解除项目数据集引用
+      description: 最后一个项目解除引用后可以调整文件组成。
+      parameters:
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204':
+          description: 操作成功，无正文。
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
+  /api/v1/projects/{id}/datasets/quota:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getProjectDataQuota
+      summary: 查询项目逻辑容量
+      description: 按唯一文件编号累计实际字节。
+      responses:
+        '200':
+          description: 查询项目逻辑容量成功。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectDataQuota'}
+        '400': {$ref: '#/components/responses/DataBadRequest'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/ProjectForbidden'}
+        '404': {$ref: '#/components/responses/DataNotFound'}
+        '500': {$ref: '#/components/responses/ProjectInternalError'}
+        '503': {$ref: '#/components/responses/ProjectUnavailable'}
   /healthz:
     get:
       operationId: health
@@ -479,7 +757,7 @@ paths:
       security: []
       responses:
         '200':
-          description: PostgreSQL 用户表、项目表、文件相关表和 Redis 就绪。
+          description: PostgreSQL 用户表、项目表、文件及数据集相关表和 Redis 就绪。
           content:
             application/json:
               schema:
@@ -494,6 +772,14 @@ components:
       name: ogmp_session
       description: 默认会话 Cookie 名称，可通过 AUTH_COOKIE_NAME 配置。
   parameters:
+    DataLimit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    DataOffset:
+      name: offset
+      in: query
+      schema: {type: integer, format: int64, minimum: 0, default: 0}
     FileID:
       name: id
       in: path
@@ -515,6 +801,21 @@ components:
       schema:
         type: string
   responses:
+    DataBadRequest:
+      description: invalid_dataset_request 表示请求结构无效，invalid_dataset_parameters 表示字段值、UUID 或查询参数无效。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DataNotFound:
+      description: project_not_found、dataset_not_found 或 file_not_found。私有资源不可见、已删除或关联不存在。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DataConflict:
+      description: dataset_referenced、dataset_last_file、file_already_linked、dataset_already_linked、dataset_limit_exceeded、dataset_file_limit_exceeded、project_dataset_limit_exceeded 或 project_quota_exceeded。
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
     FileMetadata:
       description: 当前用户的可用文件。
       content:
@@ -523,7 +824,7 @@ components:
     FileError:
       description: |
         400 invalid_file_request，401 会话无效，403 账号或 CSRF 校验失败，404 file_not_found。
-        408 upload_timeout，409 file_quota_exceeded、file_deleting 或 file_state_conflict。
+        408 upload_timeout，409 file_quota_exceeded、file_deleting、file_referenced 或 file_state_conflict。
         413 file_too_large，429 upload_limit_reached，500 file_storage_error 或平台内部错误。
         503 file_unavailable、file_confirmation_failed 或平台依赖不可用，507 insufficient_disk_space。
         file_confirmation_failed 时提交可能已生效，请核对列表、详情和容量。
@@ -733,3 +1034,107 @@ components:
           type: integer
           format: int64
           minimum: 0
+    DatasetFileIDs:
+      type: array
+      minItems: 1
+      maxItems: 4096
+      uniqueItems: true
+      description: 本人 READY 文件的 UUID，大小写不同的同一 UUID 也视为重复。另受单数据集文件总数配置限制。
+      items: {type: string, format: uuid}
+    CreateDataset:
+      type: object
+      additionalProperties: false
+      required: [name, file_ids]
+      properties:
+        file_ids: {$ref: '#/components/schemas/DatasetFileIDs'}
+        name: {$ref: '#/components/schemas/ProjectName'}
+        description: {$ref: '#/components/schemas/ProjectDescription'}
+        category: {type: string, maxLength: 128}
+        tags:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 64, description: 禁止纯空白。}
+        source: {type: string, maxLength: 256}
+        source_url: {type: string, maxLength: 2048, description: 空字符串或有主机且无用户信息的 HTTP 或 HTTPS URL，仅保存。}
+        license: {type: string, maxLength: 256}
+    UpdateDataset:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {$ref: '#/components/schemas/ProjectName'}
+        description: {$ref: '#/components/schemas/ProjectDescription'}
+        category: {type: string, maxLength: 128}
+        tags:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 64, description: 禁止纯空白。}
+        source: {type: string, maxLength: 256}
+        source_url: {type: string, maxLength: 2048, description: 空字符串或有主机且无用户信息的 HTTP 或 HTTPS URL，仅保存。}
+        license: {type: string, maxLength: 256}
+    DatasetFiles:
+      type: object
+      additionalProperties: false
+      required: [file_ids]
+      properties:
+        file_ids: {$ref: '#/components/schemas/DatasetFileIDs'}
+    DatasetReference:
+      type: object
+      additionalProperties: false
+      required: [dataset_id]
+      properties:
+        dataset_id: {type: string, format: uuid}
+    Dataset:
+      type: object
+      required: [id, name, description, category, tags, source, source_url, license, created_at, updated_at, file_count, size_bytes]
+      properties:
+        id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        file_count: {type: integer, format: int64, minimum: 1}
+        size_bytes: {type: integer, format: int64, minimum: 0}
+        name: {$ref: '#/components/schemas/ProjectName'}
+        description: {$ref: '#/components/schemas/ProjectDescription'}
+        category: {type: string, maxLength: 128}
+        tags:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 64, description: 禁止纯空白。}
+        source: {type: string, maxLength: 256}
+        source_url: {type: string, maxLength: 2048, description: 空字符串或有主机且无用户信息的 HTTP 或 HTTPS URL，仅保存。}
+        license: {type: string, maxLength: 256}
+    DatasetFile:
+      type: object
+      required: [id, name, size_bytes]
+      properties:
+        id: {type: string, format: uuid}
+        name: {$ref: '#/components/schemas/FileName'}
+        size_bytes: {type: integer, format: int64, minimum: 0}
+    ProjectDataQuota:
+      type: object
+      required: [used_bytes, quota_bytes]
+      properties:
+        used_bytes: {type: integer, format: int64, minimum: 0}
+        quota_bytes: {type: integer, format: int64, minimum: 1}
+    DatasetPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/Dataset'}
+        total: {type: integer, format: int64, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}
+    DatasetFilePage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/DatasetFile'}
+        total: {type: integer, format: int64, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, format: int64, minimum: 0}

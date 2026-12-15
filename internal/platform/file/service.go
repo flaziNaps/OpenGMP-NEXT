@@ -29,6 +29,7 @@ var (
 	errSpace       = errors.New("insufficient_disk_space")
 	errIO          = errors.New("file_storage_error")
 	errConfirm     = errors.New("file_confirmation_failed")
+	errReferenced  = errors.New("file_referenced")
 	errDeleting    = errors.New("file_deleting")
 	errConflict    = errors.New("file_state_conflict")
 	errUnavailable = errors.New("file_unavailable")
@@ -271,6 +272,9 @@ func (s *Service) finish(ctx context.Context, op operation) error {
 
 func (s *Service) remove(ctx context.Context, owner, id string) error {
 	op, err := s.repo.beginDelete(ctx, owner, id)
+	if errors.Is(err, errReferenced) {
+		return err
+	}
 	check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err != nil {

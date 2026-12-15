@@ -164,10 +164,23 @@ func (r repository) markFailure(ctx context.Context, op operation) error {
 	return err
 }
 
-// beginDelete 是引用保护的准入点。以后创建引用与验证引用须在同一文件行锁下协调。
+// beginDelete 与数据集关联共用文件行锁。等待结束后用新快照检查引用，
+// 仅在删除意图提交成功后才允许调用方删除对象。
 func (r repository) beginDelete(ctx context.Context, owner, id string) (operation, error) {
 	op := operation{owner: owner, id: id, status: "DELETING"}
-	err := r.pool.QueryRow(ctx, "UPDATE files SET status='DELETING',updated_at=now() WHERE"+ready+" RETURNING storage_key::text,size_bytes", owner, id).Scan(&op.key, &op.size)
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT storage_key::text,size_bytes FROM files WHERE"+ready+" FOR UPDATE", owner, id).Scan(&op.key, &op.size); err != nil {
+			return err
+		}
+		var linked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM dataset_files WHERE file_id=$1::text::uuid)`, id).Scan(&linked); err != nil {
+			return err
+		}
+		if linked {
+			return errReferenced
+		}
+		return tx.QueryRow(ctx, "UPDATE files SET status='DELETING',updated_at=now() WHERE"+ready+" RETURNING status", owner, id).Scan(&op.status)
+	})
 	return op, err
 }
 

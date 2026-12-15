@@ -14,6 +14,7 @@ ADR-0001 至 ADR-0006 历史补录的 Accepted 表示在 `94d1c9b` 已有明确�
 | [ADR-0006 Harness 与 GEE 的项目类型边界](0006-project-types.md) | S03 和 W01 中项目与建模空间的关系 |
 | [ADR-0007 Platform 本地文件存储与恢复边界](0007-file-storage.md) | 不可变对象、原子发布与持久性、UUID 与 SHA-256、根目录独占、临时恢复及后续共享存储与去重 |
 | [ADR-0008 Platform 私有文件管理与容量一致性](0008-file-management.md) | 用户所有与项目引用、状态机、配额预留与结算、上传准入、下载与删除、补偿及恢复 |
+| [ADR-0009 Platform 科研数据集与项目数据引用管理](0009-data-management.md) | 个人数据集、文件组成、项目引用、逻辑容量与数量、删除保护及跨模块锁顺序 |
 
 ## 如何维护
 

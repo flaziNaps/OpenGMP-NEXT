@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | OpenGMP-Next | OpenGMP-NEXT、OpenGMP（检索词） | 面向地理建模的智能平台 | 单称 OpenGMP 时按上下文核对版本，与外部门户 OpenGMS 区分 | 已确认 | [项目总览](../../README.md)、[模块名](../../go.mod) |
 | OpenGMS | OpenGMS Portal、门户 | 本平台接入的外部身份提供方 | 门户支持的登录方式不等同于平台已接入能力 | 已确认 | [接入参考](../reference/identity-integration.md)、[登录](../../接口文档.md#发起登录) |
-| 平台服务 | Platform Service | 承载身份、项目、私有文件及规划中的模型与数据资产 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
+| 平台服务 | Platform Service | 承载身份、项目、私有文件、科研数据集及规划中的模型资源 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
 | 任务服务 | Task Service | 负责工作流编排、调度和状态跟踪的规划服务 | 与计算执行区分 | 规划 | [服务表](../../README.md#项目架构与进度) |
 | 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 服务入口仍为空 | 规划 | [服务表](../../README.md#项目架构与进度) |
 | 外部身份 | External identity、门户身份 | 由 `issuer` 和 `subject` 共同标识的门户身份 | 邮箱和旧系统标识不作为该组合键 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql) |
@@ -46,10 +46,10 @@
 | --- | --- | --- |
 | 文件标识 | File ID | 对外业务 UUID，与内部 Storage Key 独立，首期一一关联 |
 | 文件所有权 | File Ownership | 归属于本地平台用户，独立于项目生命周期 |
-| 文件引用 | File Reference | 科研资源使用文件的业务关系，引用不转移所有权。尚无对应关系表 |
+| 文件引用 | File Reference | 科研资源使用文件的业务关系，引用不转移所有权。数据集通过 dataset_files 关联文件 |
 | 文件生命周期 | File Lifecycle | 从登记上传到确认可用或失败，再从可用到删除的[状态转换](../adr/0008-file-management.md#q3-持久化文件状态机) |
 | 上传待确认 | `UPLOADING` | 已登记，尚未确认成功或完成补偿，物理对象可能已发布 |
-| 可用 | `READY` | 业务确认成功，可下载，满足未来引用的状态前提 |
+| 可用 | `READY` | 业务确认成功，可下载，满足数据集引用的状态前提 |
 | 上传失败 | `FAILED` | 必要补偿已完成，预留已释放 |
 | 删除中 | `DELETING` | 删除意图已登记，尚未完成结算，新读取被拒绝 |
 | 已删除 | `DELETED` | 物理删除与结算已确认，仅保留历史 |
@@ -58,8 +58,28 @@
 | 预留字节 | Reserved Bytes | UPLOADING 占用的额度，含尚未完成补偿的部分 |
 | 容量预留 | Quota Reservation | 写入前按上限原子占用额度，与登记同事务 |
 | 容量结算 | Quota Settlement | 成功按实计入，失败补偿后退还预留，删除确认后扣减已用 |
-| 项目逻辑数据容量 | Logical Data Capacity | 项目引用数据的计量，统计方式和默认限制待定 |
 | 上传准入 | Upload Admission | 写入前检查大小、并发、磁盘余量和用户配额，超限不排队 |
 | 补偿 | Compensation | 操作失败时清理本次对象并在确认后结算 |
 | 一致性协调 | Reconciliation | 依据数据库状态核对待处理操作和计量，回滚未确认上传或继续删除 |
 | 字节范围读取 | HTTP Range | 首期只响应单区间 GET，HEAD 忽略 Range |
+
+## 科研数据集
+
+领域含义见 [ADR-0009](../adr/0009-data-management.md)，关系与字段见[迁移 000004](../../migrations/000004_create_datasets.up.sql)、[读模型](../../internal/platform/data/repository.go)及[接口文档](../../接口文档.md#科研数据集)。
+
+| 术语 | 英文检索词 | 项目含义与边界 |
+| --- | --- | --- |
+| 数据管理模块 | Data Module | Platform 内管理科研数据资产、项目引用和逻辑容量的模块 |
+| 科研数据集 | Dataset | 可独立于项目存在的个人科研资产，包含元信息和至少一个文件引用 |
+| 数据集标识 | Dataset ID | 数据集业务 UUID，区别于 File ID 和 Storage Key |
+| 数据集所有权 | Dataset Ownership | 属于本地用户，项目引用不转移所有权 |
+| 数据集文件关联 | Dataset-File Association | 本人 READY 文件与数据集之间的多对多关系，禁止重复，不复制对象 |
+| 项目数据集引用 | Project-Dataset Reference | 同一所有者的有效项目与数据集间的多对多关系，项目通过它引用科研数据 |
+| 文件组成 | Dataset Composition | 数据集关联的 File ID 集合 |
+| 组成锁定 | Composition Locking | 任一有效项目引用期间禁止增删或替换组成，普通元信息可改 |
+| 数据集元信息 | Dataset Metadata | 名称、描述、分类、标签、来源及链接、许可等。文件数和总字节由平台计算 |
+| 项目逻辑数据容量 | Logical Data Capacity | 每个项目对所引全部数据集按唯一 File ID 累加实长，等长或同摘要的不同 ID 分计，独立于用户已用字节与物理磁盘占用 |
+| 项目数据配额 | Project Data Quota | 逻辑容量上限，默认十进制 5 GB。零增量指新增引用未增加字节，仍受引用数限制 |
+| 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，任务占用待设计 |
+| 数据集软删除 | Dataset Soft Delete | 无项目引用时保留元信息并标记删除，同事务解除文件关联，保留文件和用户用量 |
+| 数据集数量限制 | Dataset Count Limit | 每用户有效数据集默认最多 1000 个，另限每集文件数和每项目引用数，见[配置](../../internal/platform/config/data.go) |

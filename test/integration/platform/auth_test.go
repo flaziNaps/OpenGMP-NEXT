@@ -148,7 +148,7 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql"} {
+	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql", "000004_create_datasets.up.sql"} {
 		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)
@@ -209,6 +209,11 @@ func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, por
 		Issuer: portal.URL, RedirectURL: origin + config.CallbackPath,
 		ClientID: mockClientID, ClientSecret: mockClientSecret, PKCE: pkce,
 	}
+	limits, err := config.LoadData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Data = limits
 	client, err := auth.Discover(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("discover mock OIDC portal: %v", err)

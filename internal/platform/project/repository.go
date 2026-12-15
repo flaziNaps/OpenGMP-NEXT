@@ -82,13 +82,24 @@ func (r repository) update(ctx context.Context, ownerID string, id pgtype.UUID, 
 			updated_at = clock_timestamp()`+ownedProject+` RETURNING `+projectColumns, id, ownerID, name, description))
 }
 
-// delete 只标记仍可访问的项目，零行受影响时沿用详情查询的未找到语义。
+// delete 先更新项目取得行锁。后续语句能看到等待期间已提交的引用，
+// 按 UUID 顺序锁定数据集，使解除引用与项目软删除同时生效。
 func (r repository) delete(ctx context.Context, ownerID string, id pgtype.UUID) error {
-	result, err := r.pool.Exec(ctx, "UPDATE projects SET deleted_at = clock_timestamp()"+ownedProject, id, ownerID)
-	if err == nil && result.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return err
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, "UPDATE projects SET deleted_at = clock_timestamp()"+ownedProject, id, ownerID)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		if _, err = tx.Exec(ctx, `SELECT d.id FROM datasets d JOIN project_datasets pd ON pd.dataset_id=d.id
+ WHERE pd.project_id=$1 ORDER BY d.id FOR UPDATE OF d`, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM project_datasets WHERE project_id=$1", id)
+		return err
+	})
 }
 
 func scanProject(row pgx.Row) (Project, error) {

@@ -12,6 +12,8 @@ W01、X04 中现有私人项目访问范围。
 
 记录保留，已删除、他人所有和不存在的项目对指定项目访问统一返回 404。团队共享和恢复策略未在此决定。
 
+03-C 补充见 [ADR-0009](0009-data-management.md) Q9。[项目删除事务](../../internal/platform/project/repository.go)同步解除全部数据集引用，保留用户资产，项目恢复与历史快照仍待设计。
+
 ## 书面依据
 
 [项目管理](../../接口文档.md#项目管理)、[Platform 约束](../../AGENTS.md#platform-invariants)、[项目迁移](../../migrations/000002_create_projects.up.sql)。

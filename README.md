@@ -8,7 +8,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 
 | 服务 | 规划职责 | 当前状态 |
 | --- | --- | --- |
-| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。数据集与项目引用待开发 |
+| Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集) |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
 | Compute Service | 计算环境、执行节点与任务运行 | 已建立入口骨架 |
 
@@ -21,7 +21,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 | `cmd/` | Platform、Task 和 Compute 服务入口 |
 | `internal/` | 服务内部实现 |
 | `test/unit/` | 按模块组织的独立单元测试 |
-| `test/integration/platform/` | Platform 的认证、项目与文件 HTTP 集成测试及 Mock OIDC |
+| `test/integration/platform/` | Platform 的认证、项目、文件与数据集 HTTP 集成测试及 Mock OIDC |
 | `pkg/` | 公共契约和客户端目录 |
 | `migrations/` | PostgreSQL 迁移 |
 | `api/openapi/` | OpenAPI 接口描述 |
@@ -37,7 +37,7 @@ cp -n .env.example .env
 docker compose up -d --wait postgres redis
 ```
 
-新数据库按顺序执行三个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
+新数据库按顺序执行四个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
 
 ```sh
 docker compose exec -T postgres sh -c \
@@ -49,11 +49,29 @@ docker compose exec -T postgres sh -c \
 docker compose exec -T postgres sh -c \
   'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < migrations/000003_create_files.up.sql
+docker compose exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < migrations/000004_create_datasets.up.sql
 ```
+
+升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。000004 是项目删除、文件删除和数据集接口的共同依赖。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集的数据库。
+
+### 数据集配置
+
+四项均为正十进制 int64，启动时读取，非法值阻止启动。既有部署未设置时使用以下默认值。
+
+| 变量 | 默认值 | 含义 |
+| --- | ---: | --- |
+| DATA_PROJECT_QUOTA_BYTES | 5000000000 | 项目内按 File ID 去重后的逻辑容量，十进制字节 |
+| DATA_MAX_DATASETS_PER_USER | 1000 | 用户有效数据集数 |
+| DATA_MAX_FILES_PER_DATASET | 1000 | 每个数据集关联文件数 |
+| DATA_MAX_DATASETS_PER_PROJECT | 100 | 每个项目引用数据集数 |
+
+调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量或容量，零新增字节仍检查项目引用数。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
 
 ### 文件存储部署
 
-Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。已有 `.env` 请补齐 [.env.example](.env.example) 末尾的文件配置。开发环境可设 `STORAGE_ROOT=${HOME}/.local/share/opengmp/storage`。未设置时使用 `/srv/opengmp/storage`。根目录须为规范绝对路径，不能含符号链接。运行账号需要创建目录的权限，已有根目录及内部目录须归该账号所有且权限为 0700。需要支持 openat2、renameat2、flock 和目录 fsync 的本地文件系统，以及 /proc/self/fd。容器化 Platform 时将独立持久卷挂载到该路径。
+Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。已有 `.env` 请补齐 [.env.example](.env.example)中的文件配置。开发环境可设 `STORAGE_ROOT=${HOME}/.local/share/opengmp/storage`。未设置时使用 `/srv/opengmp/storage`。根目录须为规范绝对路径，不能含符号链接。运行账号需要创建目录的权限，已有根目录及内部目录须归该账号所有且权限为 0700。需要支持 openat2、renameat2、flock 和目录 fsync 的本地文件系统，以及 /proc/self/fd。容器化 Platform 时将独立持久卷挂载到该路径。
 
 第一次启动只在无文件记录和空对象区配对，数据库 `file_storage` 与 `objects/.deployment` 保存同一标识。每个数据库与根目录只运行一个实例，备份、迁移和还原时需停服并成套处理，禁止单独复制标识或同时运行副本。标识不匹配、容量核对失败或未完成操作恢复失败时启动中止。检查挂载、数据库版本、权限及可用空间，修复后重启。不要手改容量或删除对象。重启只补偿未确认上传和继续已登记的删除。
 

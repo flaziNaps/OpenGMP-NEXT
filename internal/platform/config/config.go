@@ -21,6 +21,7 @@ const CallbackPath = "/api/v1/auth/callback"
 
 // Config 汇总服务监听地址、外部连接、门户登录和会话设置。
 type Config struct {
+	Data                                        Data
 	Env, HTTPAddr                               string
 	DatabaseURL, RedisAddr, RedisPassword       string
 	Issuer, ClientID, ClientSecret, RedirectURL string
@@ -74,6 +75,10 @@ func Load() (Config, error) {
 		*setting.dest = value
 	}
 	var err error
+	c.Data, err = LoadData()
+	if err != nil {
+		return c, err
+	}
 	c.LoginLimit, err = strconv.ParseInt(env("AUTH_LOGIN_LIMIT_PER_MINUTE", "60"), 10, 64)
 	if err != nil || c.LoginLimit < 1 {
 		return c, errors.New("AUTH_LOGIN_LIMIT_PER_MINUTE must be a positive integer")

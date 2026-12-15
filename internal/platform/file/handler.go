@@ -76,7 +76,7 @@ func reject(c *gin.Context, err error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		status, code = 408, "upload_timeout"
 	default:
-		for target, n := range map[error]int{errInvalid: 400, errQuota: 409, errDeleting: 409, errConflict: 409, errSize: 413, errBusy: 429, errSpace: 507, errIO: 500, errConfirm: 503} {
+		for target, n := range map[error]int{errInvalid: 400, errQuota: 409, errReferenced: 409, errDeleting: 409, errConflict: 409, errSize: 413, errBusy: 429, errSpace: 507, errIO: 500, errConfirm: 503} {
 			if errors.Is(err, target) {
 				status, code = n, target.Error()
 				break
