@@ -4,13 +4,13 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 
 ## 项目架构与进度
 
-项目采用单 Go Module 的 Monorepo 和粗粒度微服务架构。后端使用 Go 和 Gin，PostgreSQL 保存平台数据，Redis 管理会话。初期依赖基础设施通过 Docker Compose 启动。Conductor OSS 是候选编排引擎，Docker 计算运行环境仍在规划中，见[待评审方向](docs/knowledge/OPEN-QUESTIONS.md#平台级待评审方向)。
+项目采用单 Go Module 的 Monorepo 和粗粒度微服务架构。后端使用 Go 和 Gin，PostgreSQL 保存平台数据，Redis 管理会话。初期依赖基础设施通过 Docker Compose 启动。Conductor OSS 是候选编排引擎，Docker 单节点运行时已在限定环境通过独立复验，见[待评审方向](docs/knowledge/OPEN-QUESTIONS.md#平台级待评审方向)。
 
 | 服务 | 规划职责 | 当前状态 |
 | --- | --- | --- |
 | Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集)。[Model Module](docs/knowledge/STATUS.md#model-module) 支持[私有模型、版本、文件清单和项目引用](接口文档.md#私有模型) |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
-| Compute Service | 计算环境、执行节点与任务运行 | 已建立入口骨架 |
+| Compute Service | 计算环境、执行节点与任务运行 | 入口仍为空，内部 [Runtime](docs/knowledge/STATUS.md#runtime-module) 已可测试，无服务接口 |
 
 [平台功能模块清单](docs/智能建模平台功能模块清单v0.1.md)
 
@@ -130,3 +130,56 @@ go test -race -count=1 ./...
 ```
 
 设置隔离集成环境后，用 `TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run TestFileStreaming` 验证 800,000,000 字节 HTTP 往返。预留足够临时磁盘空间。提交回包故障测试要求本地明文测试连接。
+
+## 计算运行时
+
+Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 入口为空，无 HTTP API。**单节点独立复验通过，适用范围有限**。见[复验报告](知识库报告.md#修复后独立复验)。
+
+### 部署和配置
+
+使用本机 rootful Linux Docker Engine，不启用 userns 重映射。需要 cgroup v2 的 CPU CFS、内存、swap 和 PID 控制，local 日志驱动、seccomp、强制模式 docker-default AppArmor。部署账号须能访问可信 Unix Socket，不能是 root 或 UID 65532。Docker 管理权限只给可信账号。镜像须经审核，含 /usr/local/bin/python3、ctypes、libc 及所需程序，无声明卷。
+
+预建专用空目录，账号独占，权限 0700，使用 ext4、4096 字节页、openat2、flock 和 /proc/self/fd。祖先由本账号或 root 控制，无符号链接，组或其他人可写时要求粘滞位。与 STORAGE_ROOT 完全分开。保留实例名、根目录和标记，禁止复制实例。容器改名不改变完整 ID。只读根、受限 tmpfs、输出文件大小硬限制与 seccomp 限制预分配、日志轮转需同时生效。不可用容量监测替代。另为镜像、输入和保留结果预留隔离空间。
+
+调用 [LoadConfig](internal/compute/runtime/config.go) 时给下列后缀加 `COMPUTE_`。也可用 Defaults 后显式设置 Trusted，再调用 New。服务入口未自动加载。
+
+| 后缀 | 默认值与约束 |
+| --- | --- |
+| SOCKET / ROOT / INSTANCE | /var/run/docker.sock、/srv/opengmp/compute、local。路径绝对，根目录规范化，实例名遵循文件名规则 |
+| TRUSTED | 必填，逗号分隔，无空格。仓库名加 @sha256 和冒号再接 64 位小写十六进制摘要，当前正则不支持端口 |
+| CPU / MEMORY_BYTES / PIDS | 1、1000000000、128。整核，内存至少 6 MiB，向下对齐 4096 字节，PID 为正 |
+| MAX_CPU / MAX_MEMORY_BYTES / MAX_PIDS | 4、8000000000、512。管理员可按节点能力调整，普通申请不可超出当前 Max |
+| INPUT_BYTES / MODEL_BYTES | 各 800000000，分别限制单个输入和模型文件 |
+| INPUT_FILES / MODEL_FILES | 各 1000，每次运行分类计数 |
+| STAGE_RUN_BYTES / STAGE_TOTAL_BYTES | 5000000000、10000000000，输入与模型合计，分别按运行和实例限制 |
+| STAGE_TOTAL_FILES / STAGE_FREE_BYTES | 10000 个文件、1000000000 字节磁盘安全余量 |
+| WORK_BYTES / TEMP_BYTES | 67108864、16777216。/workspace 独立，/tmp 与 /dev/shm 各自使用 TEMP_BYTES |
+| OUTPUT_BYTES | 67108864。单个持久输出，RLIMIT_FSIZE 同时约束其他普通文件 |
+| LOG_BYTES / STREAM_BYTES | 1048576、4194304。local 每段轮转阈值，最多两段不压缩。流量按单次调用累计 |
+| TIMEOUT | 5m，Go 正时长，限制 Exec，未给主进程统一设时限 |
+
+工作、临时、输出、日志与流的字节值须为 4096 的倍数，范围 4096 至 2^40。默认规格不超过配置上限。Spec.Limits 省略时整套继承，指定时三项均须有效。无 GPU 选项。
+
+Max 技术校验范围上界为 1024 核、2^50 字节、2^30 PID，实际可用值受节点与引擎约束。重开实例降低 Max 后，原超额容器不可首次启动或执行新 Exec。已运行容器不自动调额或停止。
+
+暂存项均为正十进制 int64。每份副本按逻辑长度分别计量，空文件计数。ErrBudget 时检查单文件、数量、合计、可用块和 inode。Remove 不释放额度，Cleanup 成功才释放。重启按实际副本与留存记录取较大值。可用空间检查只估算余量，镜像、日志和留存输出另计。
+
+### 调用与排障
+
+1. Images 列本机镜像 ID，Exists、Pull 按可信摘要操作。Create 接收 Spec.Image、Argv、Inputs、Models、Output 和可选 Limits。文件名单级，首字符为 ASCII 字母或数字，后续可加点、下划线、短横线，总长至多 96。输入和模型分别挂到 /inputs、/models，结果写到 /outputs 下指定文件。
+2. 保存 Create 返回的 key，包括同时返回错误的情况。Start 只启动一次，运行中重复调用成功。用 List、Inspect 和 Wait 核实状态。启动成功后检查程序仍可能退出 125，应查 Logs 中的 guard 行号、镜像依赖、挂载和 cgroup。用户程序也可返回 125。
+3. Logs 可跟随主进程，Exec 串行运行 argv，非零退出码见 Result。持续接收 Chunk，按 Stderr 分流，返回后再关闭通道。单块最多 32 KiB，nil 丢弃仍计量。超总量或发送阻塞一秒返回 ErrLimit。取消 Logs 或 Wait 仅停止观察。Exec 附加后发生取消、超时或流错误时尝试强杀整个容器。无法确认退出时按 ErrUnknown 处理。
+4. Stop 提供两秒宽限。Remove 只用于已确认身份且未运行的容器。OpenResult 返回须关闭的流，运行中可能读到半成品。先核实完整 ID 已消失并确认结果已保存，再显式 Cleanup。停止即丢失 tmpfs。Close 释放管理权，容器及结果保留。
+5. ErrEngine 检查 Socket 与权限，ErrUnsafe 检查引擎能力、目录、镜像和归属，ErrBusy 检查同根实例或同句柄操作。ErrUnknown 时保留目录，结合完整 ID、标签和引擎状态核对，禁止盲重试或清理。缺少 ready 时禁止启动和 Exec。ExecPending 表示存在执行标记，管理进程崩溃后超时不会续接，须人工核查并按需显式停机。Remove 和 Cleanup 分别向原引擎核实完整 ID 已消失且无冲突，离线时保留结果。
+
+### 真实 Docker 测试
+
+要求上述条件、可访问 Docker Hub、可写的 ext4 临时目录及可用 C 编译器。测试用独立临时目录，镜像摘要及缩小的测试规格见[夹具](test/integration/compute/runtime_test.go)。会拉取镜像并创建测试容器。未启用 TEST_COMPUTE 时跳过真实套件。
+
+```sh
+go test -count=1 ./test/unit/runtime
+TEST_COMPUTE=1 go test -race -count=1 -v -timeout=300s ./test/integration/compute
+docker ps -a --filter label=org.opengmp.runtime.owner
+```
+
+查询可能包含其他实例，禁止按标签批量删除。独立补测方式见[复验报告](知识库报告.md#复验命令)。

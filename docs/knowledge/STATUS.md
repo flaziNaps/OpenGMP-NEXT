@@ -16,7 +16,8 @@
 | Platform 科研数据集 | 已实现 | [Data Module](#data-module) 管理个人数据集、项目引用、逻辑容量和引用保护 |
 | Platform 私有模型 | 已实现，限定环境验收通过 | [Model Module](#model-module) 管理模型、版本、清单和固定引用 |
 | Platform 资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
-| Task、Compute | 仅有工程骨架 | [Task](../../cmd/task/main.go)、[Compute](../../cmd/compute/main.go) 的 main 为空。编排和计算选型见 Q06 |
+| Task | 仅有工程骨架 | [入口](../../cmd/task/main.go) 为空，编排见 Q06 |
+| Compute | 部分实现，Runtime 限定通过 | [入口](../../cmd/compute/main.go) 为空，已有内部 [Runtime Module](#runtime-module) |
 
 ## 按产品编号查
 
@@ -146,6 +147,16 @@
 Go 1.27.4、PostgreSQL 16.16、Redis 7.0.15、Mock OIDC。独立复跑[单测](../../test/unit/model/model_test.go) 2 项、[集成](../../test/integration/platform/model_test.go)含[并发](../../test/integration/platform/model_concurrency_test.go)共 6 项顶层测试通过。全量集成 37 项顶层通过，无跳过，含大文件往返。全仓测试、race、vet 通过。另将 12 个并发场景及临时补测的双重引用、越权清单操作、路径竞争等各复跑三轮通过。
 
 未验证 Compose 17/8、正式门户、生产迁移与高并发吞吐。同模型写入串行，清单修改读取整个版本。下一步候选为复核部署组合、补入跨模块回归及评估锁等待。输入输出、封装、运行、共享与任务占用见[延期目标](../adr/0010-model-management.md#未来发展目标)，架构候选见[未决问题](OPEN-QUESTIONS.md#平台级待评审方向)。
+
+## Runtime Module
+
+**Phase 05-A 已结束 · PASS WITH LIMITATIONS（2026-12-16）**　本地 `c555d2f` 加修复后未提交工作区。见 [ADR-0011](../adr/0011-compute-runtime.md) 和[独立复验](../../知识库报告.md#修复后独立复验)。[Compute](../../cmd/compute/main.go) 仍无服务接口，Task 尚未接入。05-B 进入需求讨论，范围待确认。
+
+- [runtime.go](../../internal/compute/runtime/runtime.go) 与 [config.go](../../internal/compute/runtime/config.go) 定义内部接口、规格和环境变量。[Docker](../../internal/compute/runtime/docker_linux.go) 负责引擎、根目录与摘要镜像，[沙箱](../../internal/compute/runtime/sandbox_linux.go) 创建容器，[生命周期](../../internal/compute/runtime/lifecycle_linux.go) 核实归属，[流](../../internal/compute/runtime/stream_linux.go) 提供 Logs、Exec，[文件](../../internal/compute/runtime/files_linux.go) 暂存只读副本并流式读取单文件输出。[预算](../../internal/compute/runtime/budget_linux.go) 串行预留输入与模型额度，重启重算，清理成功后释放。
+- 实测 rootful Docker 29.1.3、Linux、ext4、4 KiB 页、cgroup v2、seccomp 与 AppArmor。受信 Python 镜像以 65532 运行，丢弃全部能力，禁提权、隔离网络。默认 1 核、1 GB、128 PID，部署上限默认 4 核、8 GB、512 PID，管理员可调，申请不得超限。只读根、工作区 64 MiB、临时与共享内存各 16 MiB、输出 64 MiB、日志两段各 1 MiB 轮转。详见[配置和限制](../../README.md#计算运行时)。
+- [真实 Docker 套件](../../test/integration/compute/) 开启 race 后 22 项顶层测试通过。计算得 25，CPU 节流、内存 OOM、PID 拒绝、工作及临时目录、共享内存、输出写满与日志淘汰均有负载证据。取消和超时确认退出 137。Runtime 单测 4 项、Platform 集成 37 项、全仓回归、race 与 vet 通过。
+- 三项初验阻塞已关闭。按完整 ID 找回改名容器，冲突或离线时拒绝清理。实测调整 Max 后逐项拒绝越界。暂存并发、降额、部分写入与失败回收通过。创建成功响应丢失后找回候选，未重放。管理进程崩溃后 Exec 可超过原期限，恢复方可显式停止。强杀被拒时返回 ErrUnknown，保留标记及结果。
+- 未验证 Docker Daemon 或主机重启、断电、其他存储驱动、生产多租户和吞吐。暂存预算不含历史输出、镜像或日志物理开销。正式授权、占用保护与持久化见[开放问题](OPEN-QUESTIONS.md)。
 
 ## 已有验证信息
 

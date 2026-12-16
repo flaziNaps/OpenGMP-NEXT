@@ -16,6 +16,7 @@ ADR-0001 至 ADR-0006 历史补录的 Accepted 表示在 `94d1c9b` 已有明确�
 | [ADR-0008 Platform 私有文件管理与容量一致性](0008-file-management.md) | 用户所有与项目引用、状态机、配额预留与结算、上传准入、下载与删除、补偿及恢复 |
 | [ADR-0009 Platform 科研数据集与项目数据引用管理](0009-data-management.md) | 个人数据集、文件组成、项目引用、逻辑容量与数量、删除保护及跨模块锁顺序 |
 | [ADR-0010 Platform 私有模型、版本冻结与项目引用](0010-model-management.md) | 托管与外部来源、文件清单、发布、固定引用、删除保护与配额 |
+| [ADR-0011 Compute 单节点计算运行时](0011-compute-runtime.md) | Docker、执行契约、隔离与限额、运行文件、归属与恢复 |
 
 ## 如何维护
 
