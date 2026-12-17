@@ -105,11 +105,14 @@ func (r Resources) fits(m Resources) bool {
 
 // Spec 指定主进程和受控文件，省略 Limits 时使用整套默认值。
 type Spec struct {
-	Image          string
-	Argv           []string
-	Limits         *Resources
-	Inputs, Models map[string][]byte
-	Output         string
+	Image                      string
+	Argv                       []string
+	Limits                     *Resources
+	Inputs, Models             map[string][]byte
+	InputStreams, ModelStreams map[string]Source
+	// BeforeStage 和 BeforeCreate 分别在首次写盘和引擎调用之前执行，失败中止创建。
+	BeforeStage, BeforeCreate func(string) error
+	Output                    string
 }
 
 // State 记录稳定句柄、实际容器和镜像身份。退出后 ExitCode 有效。

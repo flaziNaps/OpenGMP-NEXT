@@ -68,7 +68,7 @@ func deleteVersions(ctx context.Context, tx pgx.Tx, r request) error {
 	}
 	var used bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM model_versions v
- JOIN project_model_versions p ON p.model_version_id=v.id`+where+")", args...).Scan(&used); err != nil {
+ JOIN (SELECT model_version_id FROM project_model_versions UNION ALL SELECT version_id FROM occupied_assets) p ON p.model_version_id=v.id`+where+")", args...).Scan(&used); err != nil {
 		return err
 	}
 	if used {

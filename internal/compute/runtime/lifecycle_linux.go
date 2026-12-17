@@ -327,3 +327,47 @@ func (d *docker) Remove(ctx context.Context, key string) error {
 	}
 	return os.WriteFile(d.path(key, "removed"), []byte(id), 0600)
 }
+
+// AbortStage 只供持有引擎调用前持久化记录的管理者清理未交付的副本。
+func AbortStage(ctx context.Context, r Runtime, key string) error {
+	d, ok := r.(*docker)
+	if !ok {
+		return ErrUnsafe
+	}
+	unlock, e := d.lock(key)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	for _, name := range []string{"ready", "observed", "started"} {
+		if _, e := os.Lstat(d.path(key, name)); !os.IsNotExist(e) {
+			return ErrUnsafe
+		}
+	}
+	if id, e := d.candidate(ctx, key); e != nil || id != "" {
+		return ErrUnknown
+	}
+	return d.discard(key)
+}
+
+// RemovedID 核对已记录的完整身份，防止上层错误关联另一个容器。
+func RemovedID(r Runtime, key string) (string, error) {
+	d, ok := r.(*docker)
+	if !ok {
+		return "", ErrUnsafe
+	}
+	unlock, e := d.lock(key)
+	if e != nil {
+		return "", e
+	}
+	defer unlock()
+	id, e := d.recorded(key)
+	if e != nil {
+		return "", e
+	}
+	b, e := os.ReadFile(d.path(key, "removed"))
+	if e != nil || string(b) != id || id == "" {
+		return "", ErrUnsafe
+	}
+	return id, nil
+}

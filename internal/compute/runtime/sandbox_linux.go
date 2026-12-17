@@ -130,6 +130,11 @@ func (d *docker) Create(ctx context.Context, s Spec) (string, error) {
 		return "", ErrBusy
 	}
 	defer d.locks.Delete(key)
+	if s.BeforeStage != nil {
+		if err = s.BeforeStage(key); err != nil {
+			return "", err
+		}
+	}
 	dir := filepath.Join(d.cfg.Root, key)
 	if err = d.prepare(ctx, key, s, r, u); err != nil {
 		return "", err
@@ -151,6 +156,11 @@ func (d *docker) Create(ctx context.Context, s Spec) (string, error) {
 	if err = ctx.Err(); err != nil {
 		return "", errors.Join(err, d.discard(key))
 	}
+	if s.BeforeCreate != nil {
+		if err = s.BeforeCreate(key); err != nil {
+			return "", errors.Join(err, d.discard(key))
+		}
+	}
 	result, err := d.api.ContainerCreate(ctx, client.ContainerCreateOptions{Name: "ogmp-" + key, Config: cfg, HostConfig: h})
 	if errdefs.IsInvalidArgument(err) || errdefs.IsNotFound(err) || errdefs.IsConflict(err) {
 		return "", errors.Join(err, d.discard(key))
@@ -164,7 +174,10 @@ func (d *docker) Create(ctx context.Context, s Spec) (string, error) {
 	if len(result.Warnings) > 0 {
 		return key, fmt.Errorf("%w: %v", ErrUnsafe, result.Warnings)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "ready"), []byte(result.ID), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "ready.next"), []byte(result.ID), 0600); err != nil {
+		return key, errors.Join(ErrUnknown, err)
+	}
+	if err = os.Rename(d.path(key, "ready.next"), d.path(key, "ready")); err != nil {
 		return key, errors.Join(ErrUnknown, err)
 	}
 	return key, nil

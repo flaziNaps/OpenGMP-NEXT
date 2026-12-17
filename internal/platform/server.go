@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/access"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
@@ -35,6 +37,13 @@ func Serve(ctx context.Context, listener net.Listener, cfg config.Config, limits
 	files, err := file.New(ctx, pool, objects, limits, logger)
 	if err != nil {
 		return errors.New("file initialization failed: check migrations, storage binding and usage")
+	}
+	if _, enabled := os.LookupEnv("ACCESS_SECRET_FILE"); enabled {
+		stop, e := (access.Service{Pool: pool, Objects: objects}).Listen(ctx, logger)
+		if e != nil {
+			return e
+		}
+		defer stop()
 	}
 	router := auth.Router(cfg, client, pool, rdb, logger)
 	files.Register(router.Group("/api/v1/files"), auth.CurrentUserID)

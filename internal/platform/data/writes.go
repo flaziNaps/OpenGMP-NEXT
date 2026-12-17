@@ -49,7 +49,7 @@ func lockMutable(ctx context.Context, tx pgx.Tx, r request) error {
 		return err
 	}
 	var linked bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_datasets WHERE dataset_id=$1::text::uuid)", r.id).Scan(&linked); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_datasets WHERE dataset_id=$1::text::uuid) OR EXISTS(SELECT FROM occupied_assets WHERE dataset_id=$1::text::uuid)", r.id).Scan(&linked); err != nil {
 		return err
 	}
 	if linked {

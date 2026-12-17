@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,20 +33,40 @@ func (u *usage) add(n int64) error {
 func (b Staging) measure(s Spec) (usage, error) {
 	var u usage
 	for _, group := range []struct {
+		streams     map[string]Source
 		files       map[string][]byte
 		count, size int64
 	}{
-		{s.Inputs, b.Inputs, b.InputBytes}, {s.Models, b.Models, b.ModelBytes},
+		{s.InputStreams, s.Inputs, b.Inputs, b.InputBytes}, {s.ModelStreams, s.Models, b.Models, b.ModelBytes},
 	} {
-		if int64(len(group.files)) > group.count {
+		if int64(len(group.files)+len(group.streams)) > group.count {
 			return u, ErrBudget
 		}
+		var paths delivery.Paths
 		for name, data := range group.files {
+			paths.Add(name)
 			if !filename.MatchString(name) {
 				return u, ErrInvalid
 			}
 			n := int64(len(data))
 			if n > group.size || u.add(n) != nil || u.bytes > b.RunBytes {
+				return u, ErrBudget
+			}
+		}
+		for name, src := range group.streams {
+			dirs, ok := paths.Add(name)
+			if !ok || len(src.SHA256) != 64 || src.Open == nil {
+				return u, ErrInvalid
+			}
+			if src.Size > group.size || u.add(src.Size) != nil {
+				return u, ErrBudget
+			}
+			for range dirs {
+				if u.add(4096) != nil {
+					return u, ErrBudget
+				}
+			}
+			if u.bytes > b.RunBytes {
 				return u, ErrBudget
 			}
 		}
@@ -64,6 +85,9 @@ func (d *docker) recount() error {
 	}
 	for _, entry := range dirs {
 		key := entry.Name()
+		if key == ".access" && entry.IsDir() {
+			continue
+		}
 		if key == ".runtime-"+d.cfg.Instance {
 			continue
 		}
@@ -83,21 +107,17 @@ func (d *docker) recount() error {
 			if !st.IsDir() {
 				return ErrUnsafe
 			}
-			files, err := os.ReadDir(path)
+			err = d.walkGroup(key, group, func(p string, st unix.Stat_t) error {
+				if p == group {
+					return nil
+				}
+				if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+					return u.add(4096)
+				}
+				return u.add(st.Size)
+			})
 			if err != nil {
 				return err
-			}
-			for _, f := range files {
-				info, err := f.Info()
-				if err != nil {
-					return err
-				}
-				if !info.Mode().IsRegular() {
-					return ErrUnsafe
-				}
-				if err = u.add(info.Size()); err != nil {
-					return err
-				}
 			}
 		}
 		// 部分清理失败时，按原始预留和实际副本中的较大值计量。
@@ -145,17 +165,22 @@ func (d *docker) space(u usage) error {
 	if err := unix.Fstatfs(int(d.root.Fd()), &fs); err != nil {
 		return err
 	}
-	if fs.Bsize <= 0 {
+	return d.cfg.Stage.CheckSpace(u.bytes, u.files, fs.Bsize, fs.Bavail, fs.Ffree)
+}
+
+// CheckSpace 按逻辑字节和含目录的条目总数估算剩余块与 inode，保留元数据余量。
+// 实际准入仍须在预算锁内使用最新的文件系统统计。
+func (b Staging) CheckSpace(size, entries, blockSize int64, available, inodes uint64) error {
+	if blockSize <= 0 || size < 0 || entries < 0 || b.FreeBytes <= 0 {
 		return ErrUnsafe
 	}
-	blocks := fs.Bavail
-	for _, n := range []uint64{uint64(d.cfg.Stage.FreeBytes-1)/uint64(fs.Bsize) + 1, uint64(u.bytes / fs.Bsize), uint64(u.files), uint64(u.files), 32} {
-		if n > blocks {
+	for _, n := range []uint64{uint64(b.FreeBytes-1)/uint64(blockSize) + 1, uint64(size / blockSize), uint64(entries), uint64(entries), 32} {
+		if n > available {
 			return ErrBudget
 		}
-		blocks -= n
+		available -= n
 	}
-	if fs.Ffree < uint64(u.files)+32 {
+	if inodes < uint64(entries)+32 {
 		return ErrBudget
 	}
 	return nil

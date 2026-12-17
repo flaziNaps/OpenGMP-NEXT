@@ -103,6 +103,11 @@ func (d *docker) stage(ctx context.Context, dir string, s Spec, r Resources, lef
 			}
 		}
 	}
+	for group, sources := range map[string]map[string]Source{"inputs": s.InputStreams, "models": s.ModelStreams} {
+		if e := stageSources(ctx, filepath.Join(dir, group), sources, &left); e != nil {
+			return e
+		}
+	}
 	if left != (usage{}) {
 		return ErrBudget
 	}
@@ -173,36 +178,16 @@ func (d *docker) Cleanup(key string) error {
 func (d *docker) mountIdentity(key string) ([]byte, error) {
 	var entries []string
 	for _, base := range []string{"inputs", "models", "outputs"} {
-		path := d.path(key, base)
-		names, err := os.ReadDir(path)
+		start := len(entries)
+		err := d.walkGroup(key, base, func(p string, st unix.Stat_t) error {
+			entries = append(entries, fmt.Sprintf("%s:%d:%d:%d", p, st.Dev, st.Ino, st.Mode))
+			return nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		if base == "outputs" && len(names) != 1 {
+		if base == "outputs" && len(entries)-start != 2 {
 			return nil, ErrUnsafe
-		}
-		paths := []string{base}
-		for _, n := range names {
-			if !filename.MatchString(n.Name()) {
-				return nil, ErrUnsafe
-			}
-			paths = append(paths, base+"/"+n.Name())
-		}
-		for i, p := range paths {
-			fd, err := unix.Openat2(int(d.root.Fd()), key+"/"+p, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
-			if err != nil {
-				return nil, err
-			}
-			var st unix.Stat_t
-			err = unix.Fstat(fd, &st)
-			unix.Close(fd)
-			if err != nil {
-				return nil, err
-			}
-			if int(st.Uid) != os.Getuid() || i == 0 && st.Mode&unix.S_IFMT != unix.S_IFDIR || i > 0 && (st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1) {
-				return nil, ErrUnsafe
-			}
-			entries = append(entries, fmt.Sprintf("%s:%d:%d:%d", p, st.Dev, st.Ino, st.Mode))
 		}
 	}
 	return json.Marshal(entries)

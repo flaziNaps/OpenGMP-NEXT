@@ -10,7 +10,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 | --- | --- | --- |
 | Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集)。[Model Module](docs/knowledge/STATUS.md#model-module) 支持[私有模型、版本、文件清单和项目引用](接口文档.md#私有模型) |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
-| Compute Service | 计算环境、执行节点与任务运行 | 入口仍为空，内部 [Runtime](docs/knowledge/STATUS.md#runtime-module) 已可测试，无服务接口 |
+| Compute Service | 计算环境、执行节点与任务运行 | 入口负责本地恢复，主动请求 [Platform 交付接口](api/openapi/internal-access.yaml)，无提交 API |
 
 [平台功能模块清单](docs/智能建模平台功能模块清单v0.1.md)
 
@@ -55,9 +55,12 @@ docker compose exec -T postgres sh -c \
 docker compose exec -T postgres sh -c \
   'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < migrations/000005_create_models.up.sql
+docker compose exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < migrations/000006_data_access.up.sql
 ```
 
-升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。项目删除和文件删除依赖 000004 的数据集表及 000005 的模型表。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集或模型的数据库。
+升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。项目删除和文件删除依赖 000004 的数据集表及 000005 的模型表。新版删除及数据集换件还依赖 000006 的占用视图。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集或模型的数据库。
 
 ### 数据集配置
 
@@ -133,7 +136,7 @@ go test -race -count=1 ./...
 
 ## 计算运行时
 
-Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 入口为空，无 HTTP API。**单节点独立复验通过，适用范围有限**。见[复验报告](知识库报告.md#修复后独立复验)。
+Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 无对外 HTTP API。**单节点独立复验通过，适用范围有限**。见[复验报告](知识库报告.md#修复后独立复验)。
 
 ### 部署和配置
 
@@ -141,7 +144,7 @@ Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可�
 
 预建专用空目录，账号独占，权限 0700，使用 ext4、4096 字节页、openat2、flock 和 /proc/self/fd。祖先由本账号或 root 控制，无符号链接，组或其他人可写时要求粘滞位。与 STORAGE_ROOT 完全分开。保留实例名、根目录和标记，禁止复制实例。容器改名不改变完整 ID。只读根、受限 tmpfs、输出文件大小硬限制与 seccomp 限制预分配、日志轮转需同时生效。不可用容量监测替代。另为镜像、输入和保留结果预留隔离空间。
 
-调用 [LoadConfig](internal/compute/runtime/config.go) 时给下列后缀加 `COMPUTE_`。也可用 Defaults 后显式设置 Trusted，再调用 New。服务入口未自动加载。
+调用 [LoadConfig](internal/compute/runtime/config.go) 时给下列后缀加 `COMPUTE_`。也可用 Defaults 后显式设置 Trusted，再调用 New。正式 Compute 入口自动加载。
 
 | 后缀 | 默认值与约束 |
 | --- | --- |
@@ -156,7 +159,7 @@ Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可�
 | WORK_BYTES / TEMP_BYTES | 67108864、16777216。/workspace 独立，/tmp 与 /dev/shm 各自使用 TEMP_BYTES |
 | OUTPUT_BYTES | 67108864。单个持久输出，RLIMIT_FSIZE 同时约束其他普通文件 |
 | LOG_BYTES / STREAM_BYTES | 1048576、4194304。local 每段轮转阈值，最多两段不压缩。流量按单次调用累计 |
-| TIMEOUT | 5m，Go 正时长，限制 Exec，未给主进程统一设时限 |
+| TIMEOUT | 5m，Go 正时长，限制 Exec 和交付管理器的 Start 至 Wait，直接调用 Runtime 时主进程由上层控制 |
 
 工作、临时、输出、日志与流的字节值须为 4096 的倍数，范围 4096 至 2^40。默认规格不超过配置上限。Spec.Limits 省略时整套继承，指定时三项均须有效。无 GPU 选项。
 
@@ -166,7 +169,7 @@ Max 技术校验范围上界为 1024 核、2^50 字节、2^30 PID，实际可用
 
 ### 调用与排障
 
-1. Images 列本机镜像 ID，Exists、Pull 按可信摘要操作。Create 接收 Spec.Image、Argv、Inputs、Models、Output 和可选 Limits。文件名单级，首字符为 ASCII 字母或数字，后续可加点、下划线、短横线，总长至多 96。输入和模型分别挂到 /inputs、/models，结果写到 /outputs 下指定文件。
+1. Images 列本机镜像 ID，Exists、Pull 按可信摘要操作。Create 接收 Spec.Image、Argv、Inputs、Models、Output 和可选 Limits。原字节映射及输出文件名单级，首字符为 ASCII 字母或数字，后续可加点、下划线、短横线，总长至多 96。输入和模型分别挂到 /inputs、/models，结果写到 /outputs 下指定文件。
 2. 保存 Create 返回的 key，包括同时返回错误的情况。Start 只启动一次，运行中重复调用成功。用 List、Inspect 和 Wait 核实状态。启动成功后检查程序仍可能退出 125，应查 Logs 中的 guard 行号、镜像依赖、挂载和 cgroup。用户程序也可返回 125。
 3. Logs 可跟随主进程，Exec 串行运行 argv，非零退出码见 Result。持续接收 Chunk，按 Stderr 分流，返回后再关闭通道。单块最多 32 KiB，nil 丢弃仍计量。超总量或发送阻塞一秒返回 ErrLimit。取消 Logs 或 Wait 仅停止观察。Exec 附加后发生取消、超时或流错误时尝试强杀整个容器。无法确认退出时按 ErrUnknown 处理。
 4. Stop 提供两秒宽限。Remove 只用于已确认身份且未运行的容器。OpenResult 返回须关闭的流，运行中可能读到半成品。先核实完整 ID 已消失并确认结果已保存，再显式 Cleanup。停止即丢失 tmpfs。Close 释放管理权，容器及结果保留。
@@ -183,3 +186,16 @@ docker ps -a --filter label=org.opengmp.runtime.owner
 ```
 
 查询可能包含其他实例，禁止按标签批量删除。独立补测方式见[复验报告](知识库报告.md#复验命令)。
+
+### 同节点数据交付部署
+
+先停旧版并备份，依次应用迁移至 000006。无论是否启用内部监听都需要此迁移。Platform 使用原有数据库、Redis、OIDC 和对象区配置，用户监听默认 127.0.0.1:8080。Compute 仅使用 Runtime 配置和下面两个交付变量，禁止给它配置业务数据库或对象区访问权限。两进程都在同一主机网络命名空间运行，不发布或转发内部端口。
+
+- `ACCESS_SECRET_FILE` 指向部署系统注入的独立密钥文件，两端内容相同，建议各自账号持有的 0400 文件。使用至少 32 个随机字节的无填充 Base64URL 编码，程序接受 32 至 128 个字母、数字、下划线或短横线。文件不得为符号链接或对组及其他账号开放。Platform 未配置时不监听，显式错误配置会启动失败，Compute 必须配置。更换前暂停签发，替换两侧文件并依次重启 Platform 和 Compute，核对遗留记录。
+- `ACCESS_PORT` 默认 18091，固定绑定及直连 IPv4 回环。限制非可信本机账号，禁止在同端口启动代理。内部网络为明文，双方依赖受控主机和端口归属。不要打开请求头日志。
+- 用 `go build -o bin/platform ./cmd/platform` 和 `go build -o bin/compute ./cmd/compute` 构建。预置受信镜像后依次启动。Compute 根目录独占，常驻进程和测试驱动须使用不同根目录，或先停止原进程。正式入口负责启动核对及每 30 秒重试，不接收提交。可信应用复用 `internal/compute/access.Open` 和 `Manager.Run`。测试票据通过匿名管道传入子进程。
+- 准备期 30 分钟。Platform 启动及每分钟回收过期且未认领的授权。内部并发上限 8，单个 Manager 串行运行，清单响应最多 8 MiB，控制请求 15 秒，文件单次 10 分钟。两侧使用 64 KiB 复制缓冲。流式相对路径最多 18 段、1152 字节，单段 255 字节，每挂载组最多 4096 个子目录。每个子目录额外计 4096 字节和一个累计条目。老字节映射仍限制单级。
+- 只给受限运维角色查询 `access_events` 和 `occupied_assets` 的权限。按 access_id 和 seq 核对状态、句柄及完整容器 ID。应先暂停相关签发，必要时由可信业务层按所有者调用 Revoke。恢复原引擎、根目录、实例名和服务通信，重启唯一 Compute 并确认 RELEASED 事件及占用消失。管理器核实原引擎、完整 ID、标签和绑定，停止遗留运行实例并删除容器。创建结果未知且无可核实实体时保留现场并升级人工核查，禁止直接更新状态、删除关联文件或仅按名称判定。保存审计事件与处理记录。
+- 解除占用后用 Manager.OpenResult 读取保留结果。确认可以丢弃后才调用 Manager.Cleanup。回退前停止新签发，排空未释放授权，保留数据库、对象区与运行目录的一致备份。存在待核实占用时不得启动绕过占用检查的旧版本，不自动降级数据库。
+
+复测使用上述隔离环境和 [测试镜像](test/integration/compute/runtime_test.go)。先确保镜像在本机可用，然后运行 `TEST_COMPUTE=1 TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run 'TestAccess|TestStreamTree'`。交付协议见[中文接口](接口文档.md#同节点内部数据交付)。
