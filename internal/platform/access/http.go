@@ -54,17 +54,16 @@ func (s Service) Handler(secret string) http.Handler {
 				w.WriteHeader(400)
 				return
 			}
-			var key string
-			reply, key, err = s.read(ctx, q, token)
+			var f io.ReadCloser
+			reply, f, err = s.read(ctx, q, token)
+			if err == unavailable {
+				w.WriteHeader(503)
+				return
+			}
 			if err == nil && op == "file" {
-				f, e := s.Objects.Open(ctx, key)
-				if e != nil {
-					w.WriteHeader(503)
-					return
-				}
 				defer f.Close()
 				w.Header().Set("Content-Type", "application/octet-stream")
-				if _, e = io.CopyBuffer(w, struct{ io.Reader }{f}, make([]byte, 64<<10)); e != nil {
+				if _, e := io.CopyBuffer(w, struct{ io.Reader }{f}, make([]byte, 64<<10)); e != nil {
 					panic(http.ErrAbortHandler)
 				}
 				return

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/httpapi"
 )
 
 type problem string
@@ -27,11 +28,9 @@ const (
 	referenced        problem = "dataset_referenced"
 	lastFile          problem = "dataset_last_file"
 	duplicateFile     problem = "file_already_linked"
-	duplicateDataset  problem = "dataset_already_linked"
 	userLimit         problem = "dataset_limit_exceeded"
 	fileLimit         problem = "dataset_file_limit_exceeded"
 	projectLimit      problem = "project_dataset_limit_exceeded"
-	quotaLimit        problem = "project_quota_exceeded"
 )
 
 type request struct {
@@ -107,15 +106,15 @@ func Register(api *gin.RouterGroup, pool *pgxpool.Pool, limits config.Data, owne
 
 func (r *request) parse(c *gin.Context, kind bodyKind, list bool) error {
 	for _, p := range c.Params {
-		if !validID(p.Value) {
+		if !httpapi.UUID(p.Value) {
 			return invalidParameters
 		}
 	}
 	if list {
-		var err error
-		r.limit, r.offset, err = pagination(c.Request.URL.RawQuery)
-		if err != nil {
-			return err
+		var ok bool
+		r.limit, r.offset, _, ok = httpapi.Page(c.Request.URL.RawQuery, "")
+		if !ok {
+			return invalidParameters
 		}
 	} else if c.Request.URL.RawQuery != "" {
 		return invalidParameters

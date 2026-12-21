@@ -2,18 +2,16 @@
 package model
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/httpapi"
 )
 
 type problem string
@@ -44,19 +42,17 @@ type request struct {
 	input
 }
 
-type action func(context.Context, pgx.Tx, request) (any, error)
-
 // Register 在已启用会话、Origin 和 CSRF 检查的路由组注册模型接口。
 // owner 返回本地用户编号，数据库异常由平台统一处理。
 func Register(api *gin.RouterGroup, pool *pgxpool.Pool, limits config.Model, owner func(*gin.Context) string, databaseFailure func(*gin.Context, error)) {
-	s := service{limits}
+	s := service{pool, limits}
 	const models = "/models"
 	const item = models + "/:id"
 	const versions = item + "/versions"
 	const versionPath = versions + "/:versionId"
 	const files = versionPath + "/files"
 	const refs = "/projects/:id/model-versions"
-	route := func(method, path string, kind bodyKind, list bool, fn action) {
+	route := func(method, path string, kind bodyKind, list bool, fn operation) {
 		api.Handle(method, path, func(c *gin.Context) {
 			r := request{owner: owner(c), id: c.Param("id"), versionID: c.Param("versionId"), linkID: c.Param("linkId")}
 			if r.owner == "" {
@@ -69,23 +65,10 @@ func Register(api *gin.RouterGroup, pool *pgxpool.Pool, limits config.Model, own
 			err := r.parse(c, kind, list, path == models)
 			var out any
 			if err == nil {
-				opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
-				// 父资源、总数与当前页须来自同一快照。
-				if method == "GET" {
-					opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-				}
-				err = pgx.BeginTxFunc(c.Request.Context(), pool, opts, func(tx pgx.Tx) error {
-					var e error
-					out, e = fn(c.Request.Context(), tx, r)
-					return e
-				})
+				out, err = fn(c.Request.Context(), r)
 			}
 			if err != nil {
 				var p problem
-				var dbErr *pgconn.PgError
-				if errors.As(err, &dbErr) && dbErr.Code == "23505" && dbErr.ConstraintName == "model_versions_model_id_label_key" {
-					err = labelConflict
-				}
 				if !errors.As(err, &p) {
 					databaseFailure(c, err)
 					return
@@ -110,31 +93,31 @@ func Register(api *gin.RouterGroup, pool *pgxpool.Pool, limits config.Model, own
 			}
 		})
 	}
-	route("POST", models, createModel, false, s.create)
-	route("GET", models, noBody, true, listModels)
-	route("GET", item, noBody, false, detail)
-	route("PATCH", item, patchModel, false, patch)
-	route("DELETE", item, noBody, false, remove)
-	route("POST", versions, createVersion, false, s.newVersion)
-	route("GET", versions, noBody, true, listVersions)
-	route("GET", versionPath, noBody, false, versionDetail)
-	route("PATCH", versionPath, patchVersion, false, editVersion)
-	route("DELETE", versionPath, noBody, false, remove)
-	route("POST", versionPath+"/publish", noBody, false, publish)
-	route("GET", files, noBody, true, listFiles)
-	route("POST", files, fileBody, false, s.changeFile)
-	route("PUT", files+"/:linkId", fileBody, false, s.changeFile)
-	route("DELETE", files+"/:linkId", noBody, false, s.changeFile)
-	route("GET", refs, noBody, true, listReferences)
-	route("POST", refs, refBody, false, s.attach)
-	route("DELETE", refs+"/:versionId", noBody, false, detach)
+	route("POST", models, createModel, false, s.write(s.create))
+	route("GET", models, noBody, true, s.read(listModels))
+	route("GET", item, noBody, false, s.read(detail))
+	route("PATCH", item, patchModel, false, s.write(patch))
+	route("DELETE", item, noBody, false, s.write(remove))
+	route("POST", versions, createVersion, false, s.write(s.newVersion))
+	route("GET", versions, noBody, true, s.read(listVersions))
+	route("GET", versionPath, noBody, false, s.read(versionDetail))
+	route("PATCH", versionPath, patchVersion, false, s.write(editVersion))
+	route("DELETE", versionPath, noBody, false, s.write(remove))
+	route("POST", versionPath+"/publish", noBody, false, s.write(publish))
+	route("GET", files, noBody, true, s.read(listFiles))
+	route("POST", files, fileBody, false, s.write(s.changeFile))
+	route("PUT", files+"/:linkId", fileBody, false, s.write(s.changeFile))
+	route("DELETE", files+"/:linkId", noBody, false, s.write(s.changeFile))
+	route("GET", refs, noBody, true, s.read(listReferences))
+	route("POST", refs, refBody, false, s.write(s.attach))
+	route("DELETE", refs+"/:versionId", noBody, false, s.write(detach))
 }
 
 type created struct{ value any }
 
 func (r *request) parse(c *gin.Context, kind bodyKind, list, search bool) error {
 	for _, p := range c.Params {
-		if !validID(p.Value) {
+		if !httpapi.UUID(p.Value) {
 			return invalidParameters
 		}
 	}

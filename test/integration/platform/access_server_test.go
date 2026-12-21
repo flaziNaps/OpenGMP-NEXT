@@ -25,7 +25,7 @@ import (
 func TestAccessServerRestart(t *testing.T) {
 	f := filesApp(t, nil)
 	id := f.upload(t, "abc")
-	s := access.Service{Pool: f.db, Objects: f.objects}
+	s := access.Service{Pool: f.db, Files: f.service}
 	ticket, e := s.Issue(t.Context(), f.owner, access.Selection{Files: []string{id}})
 	checkFile(t, e)
 	checkFile(t, f.objects.Close())

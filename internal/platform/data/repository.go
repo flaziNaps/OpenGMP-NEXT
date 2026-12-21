@@ -38,8 +38,7 @@ type page struct {
 }
 
 type usage struct {
-	Used  int64 `json:"used_bytes"`
-	Quota int64 `json:"quota_bytes"`
+	Used int64 `json:"used_bytes"`
 }
 
 // Ready 验证数据集及两张关联表的迁移是否可用。
@@ -153,32 +152,18 @@ func (s service) files(ctx context.Context, r request) (any, error) {
 	return p, err
 }
 
-// 每个文件只保留一行，标记它是否已经在项目中。即使大小相同也按编号分别计量。
-// PostgreSQL 对 bigint 使用精确 numeric 求和，结果受同一用户已用字节数约束。
-func measure(ctx context.Context, tx pgx.Tx, r request, candidate string) (int64, int64, error) {
-	var before, after int64
-	err := tx.QueryRow(ctx, `WITH membership AS (
- SELECT dataset_id,true AS existing FROM project_datasets WHERE project_id=$2::text::uuid
- UNION ALL SELECT NULLIF($3::text,'')::uuid,false
- ), unique_files AS (
- SELECT df.file_id,bool_or(m.existing) AS existing FROM membership m
- JOIN datasets d ON d.id=m.dataset_id AND d.owner_id=$1::text::uuid AND d.deleted_at IS NULL
- JOIN dataset_files df ON df.dataset_id=d.id GROUP BY df.file_id
- )
- SELECT coalesce(sum(f.size_bytes) FILTER(WHERE u.existing),0)::bigint,coalesce(sum(f.size_bytes),0)::bigint
- FROM unique_files u JOIN files f ON f.id=u.file_id WHERE f.owner_id=$1::text::uuid AND f.status='READY'`, r.owner, r.id, candidate).Scan(&before, &after)
-	return before, after, err
-}
-
+// 同一快照内按文件编号去重，相同内容的不同文件各计一次。
 func (s service) quota(ctx context.Context, r request) (any, error) {
-	result := usage{Quota: s.limits.ProjectQuota}
+	var result usage
 	err := s.read(ctx, func(tx pgx.Tx) error {
 		if err := checkProject(ctx, tx, r, false); err != nil {
 			return err
 		}
-		var err error
-		result.Used, _, err = measure(ctx, tx, r, "")
-		return err
+		return tx.QueryRow(ctx, `SELECT coalesce(sum(f.size_bytes),0)::bigint FROM files f
+ WHERE f.owner_id=$1::text::uuid AND f.status='READY' AND f.id IN (
+ SELECT df.file_id FROM project_datasets pd JOIN datasets d ON d.id=pd.dataset_id
+ JOIN dataset_files df ON df.dataset_id=d.id
+ WHERE pd.project_id=$2::text::uuid AND d.owner_id=$1::text::uuid AND d.deleted_at IS NULL)`, r.owner, r.id).Scan(&result.Used)
 	})
 	return result, err
 }

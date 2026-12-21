@@ -2,7 +2,6 @@
 package data_test
 
 import (
-	"math"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -52,7 +51,7 @@ func TestDataValidation(t *testing.T) {
 
 // TestDataConfig 验证默认值和所有限制的整数校验。
 func TestDataConfig(t *testing.T) {
-	keys := []string{"DATA_PROJECT_QUOTA_BYTES", "DATA_MAX_DATASETS_PER_USER", "DATA_MAX_FILES_PER_DATASET", "DATA_MAX_DATASETS_PER_PROJECT"}
+	keys := []string{"DATA_MAX_DATASETS_PER_USER", "DATA_MAX_FILES_PER_DATASET", "DATA_MAX_DATASETS_PER_PROJECT"}
 	for _, key := range keys {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
@@ -60,7 +59,7 @@ func TestDataConfig(t *testing.T) {
 		}
 	}
 	got, err := config.LoadData()
-	if err != nil || got != (config.Data{ProjectQuota: 5000000000, DatasetsPerUser: 1000, FilesPerDataset: 1000, DatasetsPerProject: 100}) {
+	if err != nil || got != (config.Data{DatasetsPerUser: 1000, FilesPerDataset: 1000, DatasetsPerProject: 100}) {
 		t.Fatal(got, err)
 	}
 	for _, key := range keys {
@@ -72,12 +71,5 @@ func TestDataConfig(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestUsage 验证精确到字节的上限和降额后的零增量规则。
-func TestUsage(t *testing.T) {
-	if !data.AllowsUsage(2, 3, 3) || !data.AllowsUsage(math.MaxInt64, math.MaxInt64, 1) || data.AllowsUsage(3, 4, 2) || data.AllowsUsage(math.MaxInt64-1, math.MaxInt64, math.MaxInt64-1) {
-		t.Fatal("incorrect quota admission")
 	}
 }

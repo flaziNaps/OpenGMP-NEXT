@@ -2,20 +2,20 @@
 package project
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/httpapi"
 )
 
 const (
@@ -23,8 +23,6 @@ const (
 	maxDescriptionLength = 4096
 	// 为使用 JSON Unicode 转义表示的合法字段保留足够的字节数。
 	maxRequestBytes = 64 << 10
-	defaultLimit    = 20
-	maxLimit        = 100
 )
 
 var (
@@ -33,6 +31,30 @@ var (
 	// ErrInvalidParameters 表示项目字段值、项目编号或分页参数无效。
 	ErrInvalidParameters = errors.New("invalid project parameters")
 )
+
+// Endpoint 将已验证的本地用户编号和平台错误处理提供给项目模块。
+func Endpoint(user func(*gin.Context) string, h httpapi.Errors) func(func(*gin.Context, string) error) gin.HandlerFunc {
+	return func(endpoint func(*gin.Context, string) error) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			id := user(c)
+			if id == "" {
+				h.Fail(c, http.StatusUnauthorized, "authentication_required")
+				return
+			}
+			switch err := endpoint(c, id); {
+			case err == nil:
+			case errors.Is(err, ErrInvalidRequest):
+				h.Fail(c, http.StatusBadRequest, "invalid_project_request")
+			case errors.Is(err, ErrInvalidParameters):
+				h.Fail(c, http.StatusBadRequest, "invalid_project_parameters")
+			case errors.Is(err, pgx.ErrNoRows):
+				h.Fail(c, http.StatusNotFound, "project_not_found")
+			default:
+				h.DatabaseFailure(c, err)
+			}
+		}
+	}
+}
 
 type handler struct {
 	repo repository
@@ -75,36 +97,9 @@ func (h handler) create(c *gin.Context, ownerID string) error {
 }
 
 func (h handler) list(c *gin.Context, ownerID string) error {
-	query, err := url.ParseQuery(c.Request.URL.RawQuery)
-	if err != nil {
+	limit, offset, projectType, ok := httpapi.Page(c.Request.URL.RawQuery, "type")
+	if !ok || projectType != nil && !validType(*projectType) {
 		return ErrInvalidParameters
-	}
-	limit, offset := int64(defaultLimit), int64(0)
-	var projectType *string
-	for key, values := range query {
-		if len(values) != 1 {
-			return ErrInvalidParameters
-		}
-		value := values[0]
-		switch key {
-		case "limit":
-			limit, err = strconv.ParseInt(value, 10, 64)
-			if err != nil || limit < 1 || limit > maxLimit {
-				return ErrInvalidParameters
-			}
-		case "offset":
-			offset, err = strconv.ParseInt(value, 10, 64)
-			if err != nil || offset < 0 {
-				return ErrInvalidParameters
-			}
-		case "type":
-			if !validType(value) {
-				return ErrInvalidParameters
-			}
-			projectType = &value
-		default:
-			return ErrInvalidParameters
-		}
 	}
 	result, err := h.repo.list(c.Request.Context(), ownerID, projectType, int(limit), offset)
 	if err == nil {
@@ -162,34 +157,19 @@ func (h handler) delete(c *gin.Context, ownerID string) error {
 // 缺省字段保留 nil。已提供的字段必须是字符串，可以显式提供空字符串。
 func decodeFields(c *gin.Context, fields map[string]*string) error {
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestBytes))
-	if err != nil || !utf8.Valid(body) {
+	if err != nil {
 		return ErrInvalidRequest
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return ErrInvalidRequest
-	}
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return ErrInvalidRequest
-		}
-		name, _ := key.(string)
-		existing, allowed := fields[name]
+	_, err = httpapi.Object(body, ErrInvalidRequest, func(decoder *json.Decoder, name string) error {
+		_, allowed := fields[name]
 		var value *string
-		if !allowed || existing != nil || decoder.Decode(&value) != nil || value == nil || strings.ContainsRune(*value, 0) {
+		if !allowed || decoder.Decode(&value) != nil || value == nil || strings.ContainsRune(*value, 0) {
 			return ErrInvalidRequest
 		}
 		fields[name] = value
-	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return ErrInvalidRequest
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return ErrInvalidRequest
-	}
-	return nil
+		return nil
+	})
+	return err
 }
 
 // validateFields 去除名称的首尾空白，并以 Unicode 字符数校验已提供的字段。
@@ -209,7 +189,7 @@ func validType(value string) bool {
 
 func parseID(value string) (pgtype.UUID, error) {
 	var id pgtype.UUID
-	if len(value) != 36 || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' || id.Scan(value) != nil {
+	if !httpapi.UUID(value) || id.Scan(value) != nil {
 		return id, ErrInvalidParameters
 	}
 	return id, nil

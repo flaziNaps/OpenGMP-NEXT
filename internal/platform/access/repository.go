@@ -6,24 +6,25 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"io"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
-	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/storage"
 )
 
-// Service 复用平台连接池和已绑定的对象区。
+// Service 复用平台连接池和文件服务。
 type Service struct {
-	Pool    *pgxpool.Pool
-	Objects storage.Storage
+	Pool  *pgxpool.Pool
+	Files *file.Service
 }
 
 // Selection 接受三类资产，身份必须来自上游认证上下文。
 type Selection struct{ Files, Datasets, Versions []string }
 
+var unavailable = errors.New("object unavailable")
 var denied = errors.New("access_denied")
 
 func digest(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
@@ -157,9 +158,9 @@ func (s Service) Sweep(ctx context.Context) error {
 
 const readable = " id=$1::text::uuid AND digest=$2 AND NOT disabled AND state='PREPARING' AND expires_at>clock_timestamp()"
 
-func (s Service) read(ctx context.Context, q delivery.Request, token string) (delivery.Reply, string, error) {
+func (s Service) read(ctx context.Context, q delivery.Request, token string) (delivery.Reply, io.ReadCloser, error) {
 	var reply delivery.Reply
-	var key string
+	var stream io.ReadCloser
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if e := tx.QueryRow(ctx, "SELECT state FROM data_access WHERE"+readable+" FOR SHARE", q.ID, digest(token)).Scan(&reply.State); e != nil {
 			return e
@@ -168,7 +169,22 @@ func (s Service) read(ctx context.Context, q delivery.Request, token string) (de
 			return e
 		}
 		if q.File != "" {
-			return tx.QueryRow(ctx, `SELECT storage_key::text FROM files f JOIN access_entries e ON e.file_id=f.id WHERE e.access_id=$1::text::uuid AND e.file_id=$2::text::uuid AND f.status='READY'`, q.ID, q.File).Scan(&key)
+			// 授权行先于文件行。所有者来自授权，成员来自冻结清单，全程复用同一连接。
+			var owner string
+			if e := tx.QueryRow(ctx, `SELECT a.owner_id::text FROM data_access a
+ WHERE a.id=$1::text::uuid AND EXISTS(SELECT FROM access_entries e WHERE e.access_id=a.id AND e.file_id=$2::text::uuid)`, q.ID, q.File).Scan(&owner); e != nil {
+				return e
+			}
+			var e error
+			stream, e = s.Files.OpenReady(ctx, tx, owner, q.File)
+			if e != nil {
+				if errors.Is(e, pgx.ErrNoRows) {
+					return denied
+				}
+				return unavailable
+			}
+			// 等待文件锁期间票据可能到期，最后再用数据库时钟确认。
+			return tx.QueryRow(ctx, "SELECT state FROM data_access WHERE"+readable, q.ID, digest(token)).Scan(&reply.State)
 		}
 		rows, e := tx.Query(ctx, "SELECT file_id::text,path,size_bytes,sha256 FROM access_entries WHERE access_id=$1::text::uuid ORDER BY path", q.ID)
 		if e != nil {
@@ -177,7 +193,11 @@ func (s Service) read(ctx context.Context, q delivery.Request, token string) (de
 		reply.Entries, e = pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.Entry])
 		return e
 	})
-	return reply, key, err
+	if err != nil && stream != nil {
+		stream.Close()
+		stream = nil
+	}
+	return reply, stream, err
 }
 
 func (s Service) transition(ctx context.Context, op string, q delivery.Request, token, recovery string) (delivery.Reply, error) {

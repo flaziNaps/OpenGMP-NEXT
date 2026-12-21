@@ -1,15 +1,12 @@
 package model
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
-	"net/url"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-	"uuid"
+
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/httpapi"
 )
 
 type bodyKind int
@@ -25,46 +22,24 @@ const (
 )
 
 type input struct {
-	name, description, category, sourceURL, label, externalVersion *string
-	tags                                                           []string
-	kind, provider, externalID, fileID, path, ref                  string
-}
-
-func validID(s string) bool {
-	_, err := uuid.Parse(s)
-	return len(s) == 36 && err == nil
+	name, description, category, label *string
+	tags                               []string
+	kind, fileID, path, ref            string
 }
 
 func (r *request) query(raw string, list, search bool) error {
-	q, err := url.ParseQuery(raw)
-	if err != nil || !list && raw != "" {
+	if !list && raw != "" {
 		return invalidParameters
 	}
-	r.limit = 20
-	for k, v := range q {
-		if len(v) != 1 {
-			return invalidParameters
-		}
-		if k == "q" && search {
-			r.term = strings.TrimSpace(v[0])
-			if !validText(r.term, 128) {
-				return invalidParameters
-			}
-			continue
-		}
-		n, err := strconv.ParseInt(v[0], 10, 64)
-		if err != nil || n < 0 {
-			return invalidParameters
-		}
-		switch k {
-		case "limit":
-			if n < 1 || n > 100 {
-				return invalidParameters
-			}
-			r.limit = n
-		case "offset":
-			r.offset = n
-		default:
+	var term *string
+	var ok bool
+	r.limit, r.offset, term, ok = httpapi.Page(raw, "q")
+	if !ok || term != nil && !search {
+		return invalidParameters
+	}
+	if term != nil {
+		r.term = strings.TrimSpace(*term)
+		if !validText(r.term, 128) {
 			return invalidParameters
 		}
 	}
@@ -112,14 +87,13 @@ func allowedFields(kind bodyKind) map[string]int {
 	fields := map[string]int{}
 	switch kind {
 	case createModel, patchModel:
-		fields = map[string]int{"name": 128, "description": 4096, "category": 128, "source_url": 2048, "tags": 64}
+		fields = map[string]int{"name": 128, "description": 4096, "category": 128, "tags": 64}
 		if kind == createModel {
 			fields["type"] = 8
-			fields["provider"] = 128
-			fields["external_model_id"] = 512
+
 		}
 	case createVersion, patchVersion:
-		fields = map[string]int{"label": 64, "description": 4096, "external_version_id": 512}
+		fields = map[string]int{"label": 64, "description": 4096}
 	case fileBody:
 		fields = map[string]int{"file_id": 36, "path": 1024}
 	case refBody:
@@ -129,20 +103,11 @@ func allowedFields(kind bodyKind) map[string]int {
 }
 
 func (in *input) decode(body []byte, kind bodyKind) error {
-	d := json.NewDecoder(bytes.NewReader(body))
-	if start, err := d.Token(); err != nil || start != json.Delim('{') || !utf8.Valid(body) {
-		return invalidRequest
-	}
-	// 按操作列出可写字段，避免大小写别名、重复键和客户端指定所有者。
 	fields := allowedFields(kind)
-	seen := map[string]bool{}
-	for d.More() {
-		token, err := d.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || fields[key] == 0 || seen[key] {
+	count, err := httpapi.Object(body, invalidRequest, func(d *json.Decoder, key string) error {
+		if fields[key] == 0 {
 			return invalidRequest
 		}
-		seen[key] = true
 		if key == "tags" {
 			if d.Decode(&in.tags) != nil || in.tags == nil {
 				return invalidRequest
@@ -155,19 +120,17 @@ func (in *input) decode(body []byte, kind bodyKind) error {
 					return invalidParameters
 				}
 			}
-			continue
+			return nil
 		}
 		if err := in.stringField(d, key, fields[key]); err != nil {
 			return err
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') {
-		return invalidRequest
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return invalidRequest
-	}
-	if len(seen) == 0 {
+	if count == 0 {
 		return invalidParameters
 	}
 	switch kind {
@@ -175,16 +138,7 @@ func (in *input) decode(body []byte, kind bodyKind) error {
 		if in.name == nil {
 			return invalidParameters
 		}
-		switch in.kind {
-		case "MANAGED":
-			if in.provider != "" || in.externalID != "" || in.sourceURL != nil {
-				return invalidParameters
-			}
-		case "EXTERNAL":
-			if in.provider == "" || in.externalID == "" {
-				return invalidParameters
-			}
-		default:
+		if in.kind != "MANAGED" {
 			return invalidParameters
 		}
 	case createVersion:
@@ -192,11 +146,11 @@ func (in *input) decode(body []byte, kind bodyKind) error {
 			return invalidParameters
 		}
 	case fileBody:
-		if !validID(in.fileID) || !validPath(in.path) {
+		if !httpapi.UUID(in.fileID) || !validPath(in.path) {
 			return invalidParameters
 		}
 	case refBody:
-		if !validID(in.ref) {
+		if !httpapi.UUID(in.ref) {
 			return invalidParameters
 		}
 	}
@@ -210,9 +164,9 @@ func (in *input) stringField(d *json.Decoder, key string, max int) error {
 	}
 	s := *value
 	switch key {
-	case "name", "label", "provider", "external_model_id", "external_version_id":
+	case "name", "label":
 		s = strings.TrimSpace(s)
-		if (s == "" && key != "external_version_id") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		if s == "" || strings.IndexFunc(s, unicode.IsControl) >= 0 {
 			return invalidParameters
 		}
 	}
@@ -224,26 +178,12 @@ func (in *input) stringField(d *json.Decoder, key string, max int) error {
 		in.name = &s
 	case "type":
 		in.kind = s
-	case "provider":
-		in.provider = s
-	case "external_model_id":
-		in.externalID = s
 	case "label":
 		in.label = &s
 	case "description":
 		in.description = &s
 	case "category":
 		in.category = &s
-	case "external_version_id":
-		in.externalVersion = &s
-	case "source_url":
-		if s != "" {
-			u, err := url.Parse(s)
-			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.ContainsAny(s, " \t\n\r") {
-				return invalidParameters
-			}
-		}
-		in.sourceURL = &s
 	case "file_id":
 		in.fileID = s
 	case "path":

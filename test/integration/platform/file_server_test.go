@@ -97,3 +97,26 @@ func TestFileLostCommit(t *testing.T) {
 	}
 	f.usage(t, 3, 0)
 }
+
+// TestPlatformStartupDependencies 验证本地依赖故障阻止启动，避免将其当作门户故障。
+func TestPlatformStartupDependencies(t *testing.T) {
+	db, rdb := infrastructure(t)
+	portal := mockPortal(t)
+	start := func() {
+		ln, e := net.Listen("tcp4", "127.0.0.1:0")
+		checkFile(t, e)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		limits := config.File{Root: t.TempDir() + "/objects", MaxSize: 8, Quota: 16, Timeout: time.Minute, PerUser: 1, Global: 2}
+		if err := platform.Serve(ctx, ln, config.Config{Issuer: portal.URL}, limits, nil, db, rdb, slog.Default()); err == nil || err.Error() != "platform dependencies not ready" {
+			t.Fatal("startup did not reject local dependency failure")
+		}
+	}
+	_, err := db.Exec(t.Context(), "ALTER TABLE users RENAME TO unavailable_users")
+	checkFile(t, err)
+	start()
+	_, err = db.Exec(t.Context(), "ALTER TABLE unavailable_users RENAME TO users")
+	checkFile(t, err)
+	checkFile(t, rdb.Close())
+	start()
+}

@@ -17,9 +17,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
@@ -224,9 +226,10 @@ func startAppWithPortal(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client, por
 	}
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
-	router := auth.Router(cfg, client, pool, rdb, logger)
+	router := platform.Router(cfg, client, pool, rdb, logger)
 	for _, service := range files {
 		service.Register(router.Group("/api/v1/files"), auth.CurrentUserID)
+		service.RegisterRecovery(router.Group("/api/v1/admin/files", auth.RequireRole(user.RoleAdmin)), auth.CurrentUserID)
 	}
 	router.GET("/api/v1/test-admin", auth.RequireRole(user.RoleAdmin), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	server.Config.Handler = router
@@ -595,6 +598,119 @@ func TestIntegrationPortalErrorMapping(t *testing.T) {
 				t.Fatalf("unexpected portal error: %q", r.body)
 			}
 			requireStatus(t, request(t, b, http.MethodGet, app.server.URL+mePath, nil, nil), http.StatusUnauthorized)
+		})
+	}
+}
+
+// TestPortalStartup 通过正式监听器验证离线启动、本地会话和并发恢复。
+func TestPortalStartup(t *testing.T) {
+	db, redis := infrastructure(t)
+	var offline atomic.Bool
+	var discoveries atomic.Int32
+	portal := controlledPortal(t, func() bool { discoveries.Add(1); return offline.Load() })
+	app := startAppWithPortal(t, db, redis, portal, 10000, true)
+	b := browser(t)
+	owner, h := loginProjectUser(t, app, b, "project-user-a")
+	other := browser(t)
+	loginProjectUser(t, app, other, "project-user-b")
+	pending := browser(t)
+	authorize, err := url.Parse(app.begin(t, pending, ""))
+	checkFile(t, err)
+	callback := config.CallbackPath + "?code=not-exchanged&state=" + url.QueryEscape(authorize.Query().Get("state"))
+	offline.Store(true)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	checkFile(t, err)
+	cfg := app.cfg
+	cfg.HTTPAddr = ln.Addr().String()
+	base := "http://" + cfg.HTTPAddr
+	cfg.Origin = base
+	cfg.RedirectURL = base + config.CallbackPath
+	h.Set("Origin", base)
+	ctx, cancel := context.WithCancel(t.Context())
+	limits := config.File{Root: t.TempDir() + "/storage", MaxSize: 8, Quota: 16, Timeout: time.Minute, PerUser: 1, Global: 2}
+	done := make(chan error, 1)
+	go func() { done <- platform.Serve(ctx, ln, cfg, limits, nil, db, redis, slog.Default()) }()
+	defer func() { cancel(); checkFile(t, <-done) }()
+	for _, path := range []string{"/healthz", "/readyz", mePath} {
+		requireStatus(t, request(t, b, "GET", base+path, nil, nil), 200)
+	}
+	r := request(t, b, "GET", base+loginPath, nil, nil)
+	requireStatus(t, r, 503)
+	expectProjectError(t, r, "portal_unavailable")
+	requireStatus(t, request(t, pending, "GET", base+callback, nil, nil), 503)
+	requireStatus(t, request(t, pending, "GET", base+callback, nil, nil), 400)
+	requireStatus(t, request(t, pending, "GET", base+mePath, nil, nil), 401)
+	_, err = db.Exec(ctx, "UPDATE users SET status='disabled' WHERE id=$1::text::uuid", owner)
+	checkFile(t, err)
+	requireStatus(t, request(t, b, "GET", base+mePath, nil, nil), 403)
+	_, err = db.Exec(ctx, "UPDATE users SET status='active' WHERE id=$1::text::uuid", owner)
+	checkFile(t, err)
+	requireStatus(t, request(t, b, "POST", base+"/api/v1/auth/logout", h, nil), 204)
+	requireStatus(t, request(t, b, "GET", base+mePath, nil, nil), 401)
+	requireStatus(t, request(t, other, "GET", base+mePath, nil, nil), 200)
+	origin, err := url.Parse(base)
+	checkFile(t, err)
+	for _, cookie := range other.Jar.Cookies(origin) {
+		if cookie.Name == cfg.CookieName {
+			key := sessionPrefix + cookie.Value
+			checkFile(t, redis.PExpire(ctx, key, time.Millisecond).Err())
+			waitForExpiry(t, redis, key)
+		}
+	}
+	requireStatus(t, request(t, other, "GET", base+mePath, nil, nil), 401)
+	offline.Store(false)
+	time.Sleep(1100 * time.Millisecond)
+	before := discoveries.Load()
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			resp, e := noRedirect().Get(base + loginPath)
+			if e != nil {
+				t.Error("login request failed")
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 302 && resp.StatusCode != 503 {
+				t.Error(resp.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
+	live := testApp{server: &httptest.Server{URL: base}, cfg: cfg}
+	loginProjectUser(t, live, b, "project-user-a")
+	if discoveries.Load() != before+1 {
+		t.Fatal("concurrent discovery storm")
+	}
+}
+
+// TestPortalTrust 验证错误来源、跨域端点、坏文档和不可信证书均阻止启动。
+func TestPortalTrust(t *testing.T) {
+	for _, mode := range []string{"issuer", "endpoint", "document", "certificate"} {
+		t.Run(mode, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				source := "http://" + r.Host
+				issuer, target := source, source
+				if mode == "issuer" {
+					issuer += "/other"
+				}
+				if mode == "endpoint" {
+					target = "https://example.invalid"
+				}
+				if mode == "document" {
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{"issuer": issuer, "authorization_endpoint": source + "/a", "token_endpoint": target + "/t", "jwks_uri": source + "/j"})
+			})
+			newServer := httptest.NewServer
+			if mode == "certificate" {
+				newServer = httptest.NewTLSServer
+			}
+			srv := newServer(handler)
+			defer srv.Close()
+			if _, err := auth.StartupClient(t.Context(), config.Config{Issuer: srv.URL}); err == nil {
+				t.Fatal("invalid trust accepted")
+			}
 		})
 	}
 }

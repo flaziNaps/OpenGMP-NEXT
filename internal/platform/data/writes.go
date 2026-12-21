@@ -43,13 +43,24 @@ func lockDataset(ctx context.Context, tx pgx.Tx, owner, id string) error {
 	return tx.QueryRow(ctx, "SELECT 1 FROM datasets"+active+" FOR UPDATE", owner, id).Scan(&one)
 }
 
-// 修改组成和软删除共用准入。项目删除时同步移除引用，因此任何已提交的关联都锁定组成。
-func lockMutable(ctx context.Context, tx pgx.Tx, r request) error {
+// 与签发共用数据集锁，等待后重查活跃占用。普通项目引用只限制删除。
+func lockUnoccupied(ctx context.Context, tx pgx.Tx, r request) error {
 	if err := lockDataset(ctx, tx, r.owner, r.id); err != nil {
 		return err
 	}
+	var occupied bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM occupied_assets WHERE dataset_id=$1::text::uuid)", r.id).Scan(&occupied); err != nil {
+		return err
+	}
+	if occupied {
+		return referenced
+	}
+	return nil
+}
+
+func checkUnreferenced(ctx context.Context, tx pgx.Tx, id string) error {
 	var linked bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_datasets WHERE dataset_id=$1::text::uuid) OR EXISTS(SELECT FROM occupied_assets WHERE dataset_id=$1::text::uuid)", r.id).Scan(&linked); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_datasets WHERE dataset_id=$1::text::uuid)", id).Scan(&linked); err != nil {
 		return err
 	}
 	if linked {
@@ -118,9 +129,7 @@ func insertReference(ctx context.Context, tx pgx.Tx, r request) error {
 }
 
 func deleteReference(ctx context.Context, tx pgx.Tx, r request) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM project_datasets WHERE project_id=$1::text::uuid AND dataset_id=$2::text::uuid", r.id, r.datasetID)
-	if err == nil && tag.RowsAffected() == 0 {
-		return datasetMissing
-	}
+	_, err := tx.Exec(ctx, "DELETE FROM project_datasets WHERE project_id=$1::text::uuid AND dataset_id=$2::text::uuid", r.id, r.datasetID)
+
 	return err
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var errUploadTimeout = errors.New("upload_timeout")
+
 const overhead = 64 << 10
 
 // budget 在遇到文件头之前单独限制前导和头部，结束时再按实际文件大小核对总开销。
@@ -51,17 +53,15 @@ func (r *contentReader) Read(p []byte) (int, error) {
 }
 
 func uploadLimit(r *http.Request, maxSize int64) (int64, error) {
-	limit := maxSize
-	if v := r.Header.Values("X-File-Size"); len(v) > 0 {
-		if len(v) != 1 {
-			return 0, errInvalid
-		}
-		n, e := strconv.ParseUint(v[0], 10, 63)
-		if e != nil {
-			return 0, errInvalid
-		}
-		limit = int64(n)
+	v := r.Header.Values("X-File-Size")
+	if len(v) != 1 {
+		return 0, errInvalid
 	}
+	n, err := strconv.ParseUint(v[0], 10, 63)
+	if err != nil {
+		return 0, errInvalid
+	}
+	limit := int64(n)
 	if limit > maxSize || r.ContentLength > limit+overhead {
 		return 0, errSize
 	}
@@ -128,6 +128,9 @@ func parseUpload(r *http.Request, limit int64) (upload, error) {
 				return errSize
 			}
 		}
+		if content.n != limit {
+			return errInvalid
+		}
 		return nil
 	}
 	return u, nil
@@ -154,7 +157,7 @@ func (s *Service) post(c *gin.Context, owner string) error {
 	}
 	var ne net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() || !time.Now().Before(deadline) {
-		return context.DeadlineExceeded
+		return errUploadTimeout
 	}
 	return err
 }

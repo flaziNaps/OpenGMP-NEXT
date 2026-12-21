@@ -50,17 +50,17 @@ func (h *handler) authenticate(c *gin.Context) {
 	// 先从浏览器 Cookie 取得会话编号，再去 Redis 查它对应的登录记录。
 	id, err := c.Cookie(h.cfg.CookieName)
 	if err != nil || !validID(id) {
-		h.fail(c, http.StatusUnauthorized, "authentication_required")
+		h.Fail(c, http.StatusUnauthorized, "authentication_required")
 		return
 	}
 	ctx := c.Request.Context()
 	s, err := loadSession(ctx, h.redis, id)
 	if errors.Is(err, errMissing) {
-		h.fail(c, http.StatusUnauthorized, "authentication_required")
+		h.Fail(c, http.StatusUnauthorized, "authentication_required")
 		return
 	}
 	if err != nil {
-		h.fail(c, http.StatusServiceUnavailable, "session_store_unavailable")
+		h.Fail(c, http.StatusServiceUnavailable, "session_store_unavailable")
 		return
 	}
 	// 每次从 PostgreSQL 读取账号状态和角色。管理员禁用账号后，已有会话也会在这里被拒绝。
@@ -78,7 +78,7 @@ func (h *handler) authenticate(c *gin.Context) {
 		tokens := c.Request.Header.Values(csrfHeader)
 		if len(origins) != 1 || origins[0] != h.cfg.Origin ||
 			len(tokens) != 1 || !validID(tokens[0]) || !equalSecret(tokens[0], s.CSRF) {
-			h.fail(c, http.StatusForbidden, "csrf_rejected")
+			h.Fail(c, http.StatusForbidden, "csrf_rejected")
 			return
 		}
 	}

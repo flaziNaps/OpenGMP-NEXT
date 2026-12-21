@@ -40,6 +40,7 @@ type fileFixture struct {
 
 type faultStore struct {
 	*storage.Local
+	failDeleteOnce          bool
 	putErr, deleteErr       error
 	free                    int64
 	readStarted, resumeRead chan struct{}
@@ -52,6 +53,10 @@ func (o *faultStore) Available() (int64, error) {
 	return o.Local.Available()
 }
 func (o *faultStore) Delete(ctx context.Context, k string) error {
+	if o.failDeleteOnce {
+		o.failDeleteOnce = false
+		return storage.ErrUncertain
+	}
 	if o.deleteErr != nil {
 		return o.deleteErr
 	}
@@ -133,7 +138,10 @@ func (f *fileFixture) post(t *testing.T, name, body, extra, size string, status 
 	}
 	h := f.headers.Clone()
 	h.Set("Content-Type", typ)
-	if size != "" {
+	if size == "" {
+		size = strconv.Itoa(len(body))
+	}
+	if size != "missing" {
 		h.Set("X-File-Size", size)
 	}
 	r, err := projectRequest(f.client, "POST", f.base, h, data)
@@ -245,6 +253,7 @@ func TestFileLimits(t *testing.T) {
 	for _, key := range []string{"Origin", csrfHeader} {
 		h := f.headers.Clone()
 		h.Set(key, "bad")
+		h.Set("X-File-Size", "0")
 		sendProject(t, f.client, "POST", f.base, h, "", 403)
 	}
 	for _, n := range []string{"../bad", "a\\b", "a\x01b", "a\r\nX: bad", strings.Repeat("长", 256)} {
@@ -257,7 +266,12 @@ func TestFileLimits(t *testing.T) {
 	for _, extra := range []string{"file", "other", "cut"} {
 		f.post(t, "a", "x", extra, "", 400)
 	}
-	f.send(t, "POST", "", "bad", 400)
+	for _, v := range []string{"missing", "1.0", "+1", "9223372036854775808", "2"} {
+		expectProjectError(t, f.post(t, "a", "x", "", v, 400), "invalid_file_request")
+	}
+	bad := f.headers.Clone()
+	bad.Set("X-File-Size", "1")
+	sendProject(t, f.client, "POST", f.base, bad, "bad", 400)
 	typ, data := formFile("a", "x", "")
 	h := f.headers.Clone()
 	h.Set("Content-Type", typ)
@@ -266,11 +280,28 @@ func TestFileLimits(t *testing.T) {
 	r, err := projectRequest(f.client, "POST", f.base, h, data)
 	checkFile(t, err)
 	requireStatus(t, r, 400)
-	h.Del("X-File-Size")
+	h.Set("X-File-Size", "1")
 	r, err = projectRequest(f.client, "POST", f.base, h, data+strings.Repeat("x", 65536))
 	checkFile(t, err)
 	requireStatus(t, r, 413)
+	// 未知总长度时也必须读完尾声，且不能把声明值当成截断点。
+	for _, tc := range []struct {
+		size, tail string
+		want       int
+	}{{"1", strings.Repeat("x", 65536), 413}, {"0", "", 413}, {"2", "", 400}} {
+		req, e := http.NewRequest("POST", f.base, io.NopCloser(strings.NewReader(data+tc.tail)))
+		checkFile(t, e)
+		req.Header = h.Clone()
+		req.Header.Set("X-File-Size", tc.size)
+		resp, e := f.client.Do(req)
+		checkFile(t, e)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("chunked status %d want %d", resp.StatusCode, tc.want)
+		}
+	}
 	f.usage(t, 0, 0)
+	f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM files WHERE status<>'FAILED' OR reserved_bytes<>0)")
 	a := meta(t, f.post(t, "a", "x", "", "", 201))
 	for _, body := range []string{`{"name":"a","name":"b"}`, `{"name":"a\r\nb"}`, `{"owner_id":"b"}`} {
 		f.send(t, "PATCH", "/"+a.ID, body, 400)
@@ -333,6 +364,7 @@ func TestFileStreaming(t *testing.T) {
 	checkFile(t, err)
 	req.Header = f.headers.Clone()
 	req.Header.Set("Content-Type", m.FormDataContentType())
+	req.Header.Set("X-File-Size", fmt.Sprint(size))
 	go func() {
 		part, e := m.CreateFormFile("file", "large")
 		if e == nil {

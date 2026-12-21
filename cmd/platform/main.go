@@ -16,7 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform"
-	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/auth"
+
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 )
 
@@ -67,11 +67,6 @@ func run(logger *slog.Logger) error {
 		ContextTimeoutEnabled: true,
 	})
 	defer rdb.Close()
-	// 先从 OpenGMS 查询它提供的登录和令牌接口。查询成功后才开始接收请求。
-	client, err := auth.Discover(ctx, cfg)
-	if err != nil {
-		return err
-	}
 	limits, err := config.LoadFile()
 	if err != nil {
 		return err
@@ -81,5 +76,5 @@ func run(logger *slog.Logger) error {
 		return errors.New("HTTP server could not listen on HTTP_ADDR")
 	}
 	gin.SetMode(gin.ReleaseMode)
-	return platform.Serve(ctx, listener, cfg, limits, client, pool, rdb, logger)
+	return platform.Serve(ctx, listener, cfg, limits, nil, pool, rdb, logger)
 }

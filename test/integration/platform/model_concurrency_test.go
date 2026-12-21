@@ -16,13 +16,6 @@ func TestModelConcurrency(t *testing.T) {
 		f.compete(t, "users", f.owner, c, c, created...)
 		f.assertDB(t, "SELECT count(*)=1 FROM models")
 	})
-	t.Run("external", func(t *testing.T) {
-		t.Setenv("MODEL_MAX_MODELS_PER_USER", "1")
-		f := filesApp(t, nil)
-		c := dataCall{"POST", "/models", externalBody}
-		f.compete(t, "users", f.owner, c, c, [2]int{201, 200}, [2]int{200, 201})
-		f.assertDB(t, "SELECT count(*)=1 FROM models")
-	})
 	t.Run("versions", func(t *testing.T) {
 		t.Setenv("MODEL_MAX_VERSIONS_PER_MODEL", "1")
 		f := filesApp(t, nil)
@@ -59,9 +52,10 @@ func TestModelConcurrency(t *testing.T) {
 	})
 	t.Run("patch", func(t *testing.T) {
 		f := filesApp(t, nil)
-		m := f.model(t, externalBody)
+		m := f.model(t, managedBody)
 		id := f.version(t, m, "x")
 		v := m + "/versions/" + id
+		f.api(t, "POST", v+"/files", modelFile(f.upload(t, "a"), "x"), 201)
 		f.compete(t, "model_versions", id, dataCall{"PATCH", v, labelBody("y")}, dataCall{"POST", v + "/publish", ""}, [2]int{200, 200}, [2]int{409, 200})
 		f.assertDB(t, "SELECT status='PUBLISHED' AND published_at IS NOT NULL FROM model_versions")
 		f.api(t, "PATCH", v, labelBody("z"), 409)
@@ -70,7 +64,7 @@ func TestModelConcurrency(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			t.Setenv("MODEL_MAX_VERSIONS_PER_PROJECT", "1")
 			f := filesApp(t, nil)
-			m := f.model(t, externalBody)
+			m := f.model(t, managedBody)
 			id := f.published(t, m, "x")
 			p := f.projectPath(t, "gee")
 			pid := strings.TrimPrefix(p, "/projects/")

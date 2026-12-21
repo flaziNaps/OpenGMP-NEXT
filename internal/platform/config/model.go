@@ -1,10 +1,5 @@
 package config
 
-import (
-	"fmt"
-	"strconv"
-)
-
 // Model 保存有效模型、版本、文件关联及项目引用的数量上限。
 type Model struct {
 	ModelsPerUser, VersionsPerModel, FilesPerVersion, VersionsPerProject int64
@@ -22,9 +17,9 @@ func LoadModel() (Model, error) {
 		{"MODEL_MAX_FILES_PER_VERSION", "1000", &m.FilesPerVersion},
 		{"MODEL_MAX_VERSIONS_PER_PROJECT", "100", &m.VersionsPerProject},
 	} {
-		n, err := strconv.ParseInt(env(s.key, s.fallback), 10, 64)
-		if err != nil || n <= 0 {
-			return m, fmt.Errorf("%s must be a positive integer", s.key)
+		n, err := positive(s.key, s.fallback)
+		if err != nil {
+			return m, err
 		}
 		*s.dest = n
 	}

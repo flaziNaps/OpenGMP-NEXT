@@ -126,14 +126,14 @@ func (r repository) settle(ctx context.Context, op operation, result *storage.Re
 		case op.status == "DELETING":
 			delta = -op.size
 			err = tx.QueryRow(ctx, `UPDATE files SET status='DELETED',deleted_at=now(),updated_at=now()
- WHERE `+owned+` AND status='DELETING' RETURNING status`, op.owner, op.id).Scan(&f.Status)
+ WHERE `+owned+` AND status='DELETING' AND storage_key=$3::text::uuid AND size_bytes=$4 RETURNING status`, op.owner, op.id, op.key, op.size).Scan(&f.Status)
 		case result == nil:
 			err = tx.QueryRow(ctx, `UPDATE files SET status='FAILED',reserved_bytes=0,failure_code=$3,updated_at=now()
- WHERE `+owned+` AND status='UPLOADING' RETURNING status`, op.owner, op.id, op.reason).Scan(&f.Status)
+ WHERE `+owned+` AND status='UPLOADING' AND storage_key=$4::text::uuid AND reserved_bytes=$5 RETURNING status`, op.owner, op.id, op.reason, op.key, op.reserved).Scan(&f.Status)
 		default:
 			delta = result.Size
 			f, err = scan(tx.QueryRow(ctx, `UPDATE files SET status='READY',reserved_bytes=0,size_bytes=$3,sha256=$4,updated_at=now()
- WHERE `+owned+` AND status='UPLOADING' AND reserved_bytes >= $3 RETURNING `+fields, op.owner, op.id, result.Size, result.SHA256))
+ WHERE `+owned+` AND status='UPLOADING' AND reserved_bytes = $3 AND storage_key=$5::text::uuid RETURNING `+fields, op.owner, op.id, result.Size, result.SHA256, op.key))
 		}
 		if err != nil {
 			return err
@@ -215,21 +215,21 @@ func (r repository) checkUsage(ctx context.Context) error {
 	return err
 }
 
-func (r repository) pending(ctx context.Context) (string, string, error) {
+func (r repository) pending(ctx context.Context, after string) (string, string, error) {
 	var owner, id string
-	err := r.pool.QueryRow(ctx, "SELECT owner_id::text,id::text FROM files WHERE status IN ('UPLOADING','DELETING') ORDER BY id LIMIT 1").Scan(&owner, &id)
+	err := r.pool.QueryRow(ctx, "SELECT owner_id::text,id::text FROM files WHERE status IN ('UPLOADING','DELETING') AND ($1::text='' OR id > NULLIF($1::text,'')::uuid) ORDER BY id LIMIT 1", after).Scan(&owner, &id)
 	return owner, id, err
 }
 
-// withReady 在共享行锁释放前取得独立读句柄，下载期间不占用数据库连接。
-func (r repository) withReady(ctx context.Context, owner, id string, open func(record) error) error {
-	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		f, err := scan(tx.QueryRow(ctx, "SELECT "+fields+" FROM files WHERE"+ready+" FOR SHARE", owner, id))
-		if err != nil {
-			return err
-		}
-		return open(f)
-	})
+// 锁由外层事务持有至独立读句柄打开，避免与删除准入交错。
+func lockReady(ctx context.Context, tx pgx.Tx, owner, id string) (record, error) {
+	return scan(tx.QueryRow(ctx, "SELECT "+fields+" FROM files WHERE"+ready+" FOR SHARE", owner, id))
+}
+
+func (r repository) recoveryOwner(ctx context.Context, id string) (string, error) {
+	var owner string
+	err := r.pool.QueryRow(ctx, "SELECT owner_id::text FROM files WHERE id=$1::text::uuid AND deleted_at IS NULL", id).Scan(&owner)
+	return owner, err
 }
 
 // Ready 检查文件迁移涉及的表和列，不扫描用户数据。

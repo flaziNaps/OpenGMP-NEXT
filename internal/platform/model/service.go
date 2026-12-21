@@ -2,26 +2,55 @@ package model
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 )
 
-type service struct{ limits config.Model }
+type service struct {
+	pool   *pgxpool.Pool
+	limits config.Model
+}
 
-// 用户行只在创建模型时锁定。等待后用新语句先查重复登记，再判断剩余名额。
+type operation func(context.Context, request) (any, error)
+type action func(context.Context, pgx.Tx, request) (any, error)
+
+func (s service) read(fn action) operation {
+	// 父资源、总数与当前页须来自同一快照。
+	return s.transaction(pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, fn)
+}
+
+func (s service) write(fn action) operation {
+	return s.transaction(pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
+}
+
+func (s service) transaction(opts pgx.TxOptions, fn action) operation {
+	return func(ctx context.Context, r request) (any, error) {
+		var out any
+		err := pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
+			var e error
+			out, e = fn(ctx, tx, r)
+			return e
+		})
+		return out, modelError(err)
+	}
+}
+
+// 旧外部登记只允许读取及解除项目引用。所有本地模型写操作共用父行锁。
+func lockManaged(ctx context.Context, tx pgx.Tx, r request) (resource, error) {
+	m, err := findModel(ctx, tx, r, true)
+	if err == nil && m.Type != "MANAGED" {
+		return resource{}, stateConflict
+	}
+	return m, err
+}
+
 func (s service) create(ctx context.Context, tx pgx.Tx, r request) (any, error) {
 	if err := lockUser(ctx, tx, r.owner); err != nil {
 		return nil, err
-	}
-	if r.kind == "EXTERNAL" {
-		m, err := external(ctx, tx, r)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return m, err
-		}
 	}
 	n, err := modelCount(ctx, tx, r.owner)
 	if err != nil {
@@ -35,23 +64,17 @@ func (s service) create(ctx context.Context, tx pgx.Tx, r request) (any, error) 
 }
 
 func patch(ctx context.Context, tx pgx.Tx, r request) (any, error) {
-	m, err := findModel(ctx, tx, r, true)
+	_, err := lockManaged(ctx, tx, r)
 	if err != nil {
 		return nil, err
-	}
-	if m.Type == "MANAGED" && r.sourceURL != nil {
-		return nil, invalidParameters
 	}
 	return updateModel(ctx, tx, r)
 }
 
 func (s service) newVersion(ctx context.Context, tx pgx.Tx, r request) (any, error) {
-	m, err := findModel(ctx, tx, r, true)
+	_, err := lockManaged(ctx, tx, r)
 	if err != nil {
 		return nil, err
-	}
-	if m.Type == "MANAGED" && r.externalVersion != nil {
-		return nil, invalidParameters
 	}
 	n, err := versionCount(ctx, tx, r.id)
 	if err != nil {
@@ -65,7 +88,7 @@ func (s service) newVersion(ctx context.Context, tx pgx.Tx, r request) (any, err
 }
 
 func remove(ctx context.Context, tx pgx.Tx, r request) (any, error) {
-	if _, err := findModel(ctx, tx, r, true); err != nil {
+	if _, err := lockManaged(ctx, tx, r); err != nil {
 		return nil, err
 	}
 	if r.versionID != "" {
@@ -78,7 +101,7 @@ func remove(ctx context.Context, tx pgx.Tx, r request) (any, error) {
 
 // 草稿编辑、清单变更与发布共享同一准入点，锁顺序为模型、版本、文件。
 func draft(ctx context.Context, tx pgx.Tx, r request) (resource, version, error) {
-	m, err := findModel(ctx, tx, r, true)
+	m, err := lockManaged(ctx, tx, r)
 	if err != nil {
 		return m, version{}, err
 	}
@@ -90,12 +113,9 @@ func draft(ctx context.Context, tx pgx.Tx, r request) (resource, version, error)
 }
 
 func editVersion(ctx context.Context, tx pgx.Tx, r request) (any, error) {
-	m, _, err := draft(ctx, tx, r)
+	_, _, err := draft(ctx, tx, r)
 	if err != nil {
 		return nil, err
-	}
-	if m.Type == "MANAGED" && r.externalVersion != nil {
-		return nil, invalidParameters
 	}
 	return updateDraft(ctx, tx, r)
 }
@@ -111,8 +131,7 @@ func publish(ctx context.Context, tx pgx.Tx, r request) (any, error) {
 	}
 	// 标识唯一性由包含软删除行的唯一约束保证。
 	if strings.TrimSpace(m.Name) == "" || strings.TrimSpace(v.Label) == "" ||
-		m.Type == "MANAGED" && len(files) == 0 ||
-		m.Type == "EXTERNAL" && (strings.TrimSpace(m.Provider) == "" || strings.TrimSpace(m.ExternalID) == "") {
+		len(files) == 0 {
 		return nil, incomplete
 	}
 	if err := checkPaths(files); err != nil {
@@ -168,7 +187,8 @@ func (s service) attach(ctx context.Context, tx pgx.Tx, r request) (any, error) 
 		return nil, err
 	}
 	var err error
-	r.id, err = lockReferencedModel(ctx, tx, r)
+	var kind string
+	r.id, kind, err = lockReferencedModel(ctx, tx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +203,9 @@ func (s service) attach(ctx context.Context, tx pgx.Tx, r request) (any, error) 
 	if err != nil || exists {
 		return nil, err
 	}
+	if kind != "MANAGED" {
+		return nil, stateConflict
+	}
 	if count >= s.limits.VersionsPerProject {
 		return nil, projectLimit
 	}
@@ -193,7 +216,12 @@ func detach(ctx context.Context, tx pgx.Tx, r request) (any, error) {
 	if err := project(ctx, tx, r, true); err != nil {
 		return nil, err
 	}
-	if _, err := lockReferencedModel(ctx, tx, r); err != nil {
+	id, _, err := lockReferencedModel(ctx, tx, r)
+	if err != nil {
+		return nil, err
+	}
+	r.id = id
+	if _, err = findVersion(ctx, tx, r, true); err != nil {
 		return nil, err
 	}
 	return nil, deleteReference(ctx, tx, r)

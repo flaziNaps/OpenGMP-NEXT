@@ -1,23 +1,37 @@
 package file
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
-	"uuid"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/httpapi"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/storage"
 )
+
+// RegisterRecovery 在已启用管理员角色及写保护的路由组挂载单项恢复。
+func (s *Service) RegisterRecovery(g *gin.RouterGroup, user func(*gin.Context) string) {
+	g.POST("/:id/recover", func(c *gin.Context) {
+		id := c.Param("id")
+		if !httpapi.UUID(id) || c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" {
+			reject(c, errInvalid)
+			return
+		}
+		if err := s.recoverOne(c.Request.Context(), user(c), id); err != nil {
+			reject(c, err)
+			return
+		}
+		c.Status(204)
+	})
+}
 
 // Register 挂载私有文件路由，调用方须先执行认证及写请求防伪校验。
 func (s *Service) Register(g *gin.RouterGroup, user func(*gin.Context) string) {
@@ -29,7 +43,7 @@ func (s *Service) Register(g *gin.RouterGroup, user func(*gin.Context) string) {
 				return
 			}
 			if id := c.Param("id"); id != "" {
-				if _, err := uuid.Parse(id); len(id) != 36 || err != nil {
+				if !httpapi.UUID(id) {
 					reject(c, errInvalid)
 					return
 				}
@@ -69,11 +83,19 @@ func respond(c *gin.Context, v any, err error) error {
 }
 
 func reject(c *gin.Context, err error) {
+	// 提前拒绝上传时，服务端设置读期限也可能取消上下文，仍须返回业务错误。
+	if c.Writer.Written() {
+		return
+	}
 	status, code := 503, errUnavailable.Error()
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		status, code = 404, "file_not_found"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, errIsolated):
+		status, code = 500, errIO.Error()
+	case errors.Is(err, storage.ErrUnverified):
+		status, code = 409, errConflict.Error()
+	case errors.Is(err, errUploadTimeout):
 		status, code = 408, "upload_timeout"
 	default:
 		for target, n := range map[error]int{errInvalid: 400, errQuota: 409, errReferenced: 409, errDeleting: 409, errConflict: 409, errSize: 413, errBusy: 429, errSpace: 507, errIO: 500, errConfirm: 503} {
@@ -87,30 +109,9 @@ func reject(c *gin.Context, err error) {
 }
 
 func (s *Service) list(c *gin.Context, owner string) error {
-	q, err := url.ParseQuery(c.Request.URL.RawQuery)
-	if err != nil {
+	limit, offset, _, ok := httpapi.Page(c.Request.URL.RawQuery, "")
+	if !ok {
 		return errInvalid
-	}
-	limit, offset := int64(20), int64(0)
-	for key, v := range q {
-		if len(v) != 1 {
-			return errInvalid
-		}
-		n, e := strconv.ParseInt(v[0], 10, 64)
-		if e != nil || n < 0 {
-			return errInvalid
-		}
-		switch key {
-		case "limit":
-			if n < 1 || n > 100 {
-				return errInvalid
-			}
-			limit = n
-		case "offset":
-			offset = n
-		default:
-			return errInvalid
-		}
 	}
 	p, err := s.repo.list(c.Request.Context(), owner, limit, offset)
 	return respond(c, p, err)
@@ -118,14 +119,17 @@ func (s *Service) list(c *gin.Context, owner string) error {
 
 func (s *Service) patch(c *gin.Context, owner string) error {
 	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
-	if err != nil || !utf8.Valid(data) || !json.Valid(data) {
+	if err != nil {
 		return errInvalid
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	first, _ := d.Token()
-	key, _ := d.Token()
 	var name string
-	if first != json.Delim('{') || key != "name" || d.Decode(&name) != nil || d.More() || !ValidName(name) {
+	_, err = httpapi.Object(data, errInvalid, func(d *json.Decoder, key string) error {
+		if key != "name" || d.Decode(&name) != nil {
+			return errInvalid
+		}
+		return nil
+	})
+	if err != nil || !ValidName(name) {
 		return errInvalid
 	}
 	f, err := s.repo.rename(c.Request.Context(), owner, c.Param("id"), name)

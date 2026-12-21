@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestFileRecovery(t *testing.T) {
 	checkFile(t, f.db.QueryRow(t.Context(), "SELECT storage_key::text FROM files WHERE failure_code='exists'").Scan(&collision))
 	f.objects.putErr = storage.ErrCleanup
 	f.post(t, "cleanup", "b", "", "", 503)
-	f.usage(t, 0, 8)
+	f.usage(t, 0, 1)
 	f.objects.putErr = nil
 	keep := meta(t, f.post(t, "ready", "abc", "", "", 201))
 	key := f.key(t, keep.ID)
@@ -73,7 +74,7 @@ func TestFileRecovery(t *testing.T) {
 	f.send(t, "DELETE", "/"+del.ID, "", 409)
 	f.send(t, "GET", "/"+del.ID+"/content", "", 404)
 	f.post(t, "pending", "x", "tail", "", 500)
-	f.usage(t, 4, 16)
+	f.usage(t, 4, 2)
 	f.stop(t)
 	wrong, err := storage.NewLocal(t.TempDir() + "/wrong")
 	checkFile(t, err)
@@ -159,7 +160,7 @@ func (f *fileFixture) stalled(t *testing.T) net.Conn {
 	for _, cookie := range f.client.Jar.Cookies(req.URL) {
 		req.AddCookie(cookie)
 	}
-	_, err = fmt.Fprintf(c, "POST /api/v1/files HTTP/1.1\r\nHost: %s\r\nContent-Length: 180\r\nContent-Type: multipart/form-data; boundary=test\r\n", addr)
+	_, err = fmt.Fprintf(c, "POST /api/v1/files HTTP/1.1\r\nHost: %s\r\nX-File-Size: 8\r\nContent-Length: 180\r\nContent-Type: multipart/form-data; boundary=test\r\n", addr)
 	checkFile(t, err)
 	checkFile(t, req.Header.Write(c))
 	_, err = io.WriteString(c, "\r\n--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx")
@@ -219,7 +220,7 @@ func TestFileAdmission(t *testing.T) {
 			case "user":
 				f.post(t, "x", "x", "", "", 429)
 			case "disk":
-				f.post(t, "x", "x", "", "", 507)
+				f.post(t, "x", "xxx", "", "", 507)
 			}
 			c.Close()
 			f.waitUsage(t, 0)
@@ -277,11 +278,44 @@ SELECT user_id,gen_random_uuid(),$1::text::uuid,'x','x','text/plain','UPLOADING'
 		if cmd.Wait() == nil {
 			t.Fatal("child survived")
 		}
-		o := f.restart(t)
-		f.waitUsage(t, 0)
-		_, err = o.Stat(t.Context(), f.key(t, keep.ID))
-		checkFile(t, err)
-		checkFile(t, o.Close())
+		var id string
+		checkFile(t, f.db.QueryRow(ctx, "SELECT id::text FROM files WHERE status='UPLOADING'").Scan(&id))
+		key := f.key(t, id)
+		// 裸 Put 没有上传凭据。已发布时无法排除原件冲突，只有未发布的写入可退款。
+		for range 2 {
+			o := f.restart(t)
+			f.assertDB(t, "SELECT status='READY' AND size_bytes=3 FROM files WHERE id=$1::text::uuid", keep.ID)
+			r, err := o.Open(ctx, f.key(t, keep.ID))
+			checkFile(t, err)
+			b, err := io.ReadAll(r)
+			checkFile(t, errors.Join(err, r.Close()))
+			if string(b) != "abc" {
+				t.Fatal("已有 READY 内容变化")
+			}
+			tmp, err := os.ReadDir(filepath.Join(f.cfg.Root, "tmp"))
+			checkFile(t, err)
+			if len(tmp) != 0 {
+				t.Fatal("临时项未清理")
+			}
+			if stage == "writing" {
+				f.assertDB(t, "SELECT status='FAILED' AND failure_code='interrupted' AND reserved_bytes=0 FROM files WHERE id=$1::text::uuid", id)
+				f.assertDB(t, "SELECT used_bytes=3 AND reserved_bytes=0 FROM file_usage WHERE user_id=$1::text::uuid", f.owner)
+				if _, err := o.Stat(ctx, key); !errors.Is(err, storage.ErrNotFound) {
+					t.Fatal("未发布的写入出现正式对象", err)
+				}
+			} else {
+				f.assertDB(t, "SELECT status='UPLOADING' AND failure_code IS NULL AND reserved_bytes=8 AND storage_key=$2::text::uuid FROM files WHERE id=$1::text::uuid", id, key)
+				f.assertDB(t, "SELECT used_bytes=3 AND reserved_bytes=8 FROM file_usage WHERE user_id=$1::text::uuid", f.owner)
+				path := filepath.Join(f.cfg.Root, "objects", key)
+				checkUploadAttribute(t, path, "")
+				b, err := os.ReadFile(path)
+				checkFile(t, err)
+				if string(b) != "x" {
+					t.Fatal("无凭据原件变化")
+				}
+			}
+			checkFile(t, o.Close())
+		}
 	}
 }
 
@@ -374,4 +408,46 @@ func TestFileLowerQuota(t *testing.T) {
 		app.server.Close()
 		checkFile(t, o.Close())
 	}
+}
+
+// TestFileAdminRecovery 验证重试、管理员身份、请求防伪和活跃操作互斥。
+func TestFileAdminRecovery(t *testing.T) {
+	f := filesApp(t, nil)
+	id := f.upload(t, "abc")
+	f.objects.failDeleteOnce = true
+	f.send(t, "DELETE", "/"+id, "", 204)
+	f.usage(t, 0, 0)
+	id = f.upload(t, "abc")
+	f.objects.deleteErr = storage.ErrUncertain
+	f.send(t, "DELETE", "/"+id, "", 500)
+	f.objects.deleteErr = nil
+	path := "/admin/files/" + id + "/recover"
+	f.api(t, "POST", path, "", 403)
+	f.exec(t, "UPDATE users SET role='admin' WHERE id=$1::text::uuid", f.owner)
+	sendProject(t, f.client, "POST", f.app.server.URL+"/api/v1"+path, nil, "", 403)
+	c := f.stalled(t)
+	f.api(t, "POST", path, "", 409)
+	c.Close()
+	f.waitUsage(t, 0)
+	f.api(t, "POST", path, "", 204)
+	f.api(t, "POST", path, "", 404)
+	f.usage(t, 0, 0)
+}
+
+// TestFileIsolatedRecovery 验证大小异常的删除保留计量，后续操作仍能恢复。
+func TestFileIsolatedRecovery(t *testing.T) {
+	f := filesApp(t, nil)
+	a, b := f.upload(t, "abc"), f.upload(t, "def")
+	a, b = min(a, b), max(a, b)
+	bad := filepath.Join(f.cfg.Root, "objects", f.key(t, a))
+	f.exec(t, "UPDATE files SET status='DELETING'")
+	f.stop(t)
+	checkFile(t, os.Truncate(bad, 2))
+	o := f.restart(t)
+	f.assertDB(t, "SELECT status='DELETING' AND (SELECT used_bytes=3 FROM file_usage) FROM files WHERE id=$1::text::uuid", a)
+	f.assertDB(t, "SELECT status='DELETED' FROM files WHERE id=$1::text::uuid", b)
+	checkFile(t, o.Close())
+	checkFile(t, os.Truncate(bad, 3))
+	f.restart(t)
+	f.assertDB(t, "SELECT used_bytes=0 FROM file_usage")
 }

@@ -85,21 +85,26 @@ func TestDataConcurrency(t *testing.T) {
 		f.assertDB(t, `SELECT (deleted_at IS NULL)=EXISTS(SELECT FROM project_datasets) AND (deleted_at IS NULL)=EXISTS(SELECT FROM dataset_files) FROM datasets`)
 	})
 	t.Run("composition", func(t *testing.T) {
-		t.Setenv("DATA_PROJECT_QUOTA_BYTES", "1")
+
 		f := filesApp(t, nil)
 		x := f.dataset(t, f.upload(t, "a"))
 		b := f.upload(t, "bb")
 		p := f.projectPath(t, "gee")
-		f.compete(t, "datasets", x, dataCall{"POST", p + datasets, ref(x)}, dataCall{"PUT", datasets + "/" + x + "/files", fileIDs(b)}, oneWins...)
-		f.assertDB(t, `SELECT (file_id::text<>$1)=EXISTS(SELECT FROM project_datasets) FROM dataset_files`, b)
+		f.compete(t, "datasets", x, dataCall{"POST", p + datasets, ref(x)}, dataCall{"PUT", datasets + "/" + x + "/files", fileIDs(b)}, [2]int{204, 204})
+		f.assertDB(t, `SELECT file_id::text=$1 AND EXISTS(SELECT FROM project_datasets) FROM dataset_files`, b)
 	})
-	for _, key := range []string{"DATA_PROJECT_QUOTA_BYTES", "DATA_MAX_DATASETS_PER_PROJECT"} {
+	for _, key := range []string{"duplicate", "DATA_MAX_DATASETS_PER_PROJECT"} {
 		t.Run(key, func(t *testing.T) {
-			t.Setenv(key, "1")
+			t.Setenv("DATA_MAX_DATASETS_PER_PROJECT", "1")
 			f := filesApp(t, nil)
 			x, y := f.dataset(t, f.upload(t, "a")), f.dataset(t, f.upload(t, "b"))
 			p := f.projectPath(t, "harness")
-			f.compete(t, "projects", strings.TrimPrefix(p, "/projects/"), dataCall{"POST", p + datasets, ref(x)}, dataCall{"POST", p + datasets, ref(y)}, oneWins...)
+			outcomes := oneWins
+			if key == "duplicate" {
+				y = x
+				outcomes = [][2]int{{204, 204}}
+			}
+			f.compete(t, "projects", strings.TrimPrefix(p, "/projects/"), dataCall{"POST", p + datasets, ref(x)}, dataCall{"POST", p + datasets, ref(y)}, outcomes...)
 			f.assertDB(t, `SELECT count(*)=1 AND sum(size_bytes)=1 FROM project_datasets JOIN dataset_files USING(dataset_id) JOIN files ON file_id=id`)
 		})
 	}

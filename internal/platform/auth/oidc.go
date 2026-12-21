@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -85,6 +86,15 @@ func Discover(ctx context.Context, cfg config.Config) (*Client, error) {
 		issuer: cfg.Issuer, keys: oidc.NewRemoteKeySet(oidc.ClientContext(ctx, client), metadata.JWKS),
 		provider: provider, http: client, pkce: cfg.PKCE, userInfo: cfg.UserInfo, timeout: portalTimeout,
 	}, nil
+}
+
+// StartupClient 仅在门户暂时不可达时允许缺省客户端，后续由登录请求重试发现。
+func StartupClient(ctx context.Context, cfg config.Config) (*Client, error) {
+	client, err := Discover(ctx, cfg)
+	if ctx.Err() == nil && (err == errPortalUnavailable || err == errPortalTimeout || err == errPortalRateLimit) {
+		return nil, nil
+	}
+	return client, err
 }
 
 // authorizationURL 生成浏览器应跳转到的地址，附上登录编号、资料申请范围和身份校验参数。
@@ -223,6 +233,10 @@ func portalError(ctx context.Context, err error) error {
 		if errors.Is(err, failure) {
 			return failure
 		}
+	}
+	var cert *tls.CertificateVerificationError
+	if errors.As(err, &cert) {
+		return errPortalResponse
 	}
 	var network net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||

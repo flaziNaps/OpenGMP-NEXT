@@ -14,6 +14,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const uploadAttr = "user.opengmp.upload.v1"
+
+// ErrUnverified 表示对象缺少匹配的上传凭据，不能执行回滚删除。
+var ErrUnverified = errors.New("upload ownership unverified")
+
+// UploadSource 将一次性上传编号与输入流绑定。仅该流的临时 inode 可获得发布凭据。
+// 包装 Storage 的调用方应原样传递该值，普通 Put 不生成上传凭据。
+type UploadSource struct {
+	io.Reader
+	ID string
+}
+
 // Put 分块写入并计算摘要。发布前失败返回空结果，发布后始终返回完整结果。
 // ErrUncertain 要求核对持久性，仅有 ErrCleanup 时正式对象已确认持久化。
 func (s *Local) Put(ctx context.Context, key string, src io.Reader) (result Result, err error) {
@@ -32,7 +44,7 @@ func (s *Local) Put(ctx context.Context, key string, src io.Reader) (result Resu
 			err = errors.Join(err, s.removeTemp(name))
 		}
 	}()
-	pending, err := stage(ctx, os.NewFile(uintptr(fd), name), src)
+	pending, err := stage(ctx, os.NewFile(uintptr(fd), name), key, src)
 	if err != nil {
 		return Result{}, err
 	}
@@ -60,7 +72,7 @@ func (s *Local) Put(ctx context.Context, key string, src io.Reader) (result Resu
 }
 
 // 独立收尾保证文件关闭失败时不会进入发布阶段。
-func stage(ctx context.Context, f *os.File, src io.Reader) (result Result, err error) {
+func stage(ctx context.Context, f *os.File, key string, src io.Reader) (result Result, err error) {
 	defer func() { err = errors.Join(err, f.Close()) }()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), checkedReader{ctx, src})
@@ -69,6 +81,15 @@ func stage(ctx context.Context, f *os.File, src io.Reader) (result Result, err e
 	}
 	if err = ctx.Err(); err != nil {
 		return Result{}, err
+	}
+	// 凭据和数据在同一 inode 上同步后才允许无覆盖发布，冲突时不会触碰目标。
+	if upload, ok := src.(UploadSource); ok {
+		if !validKey(upload.ID) {
+			return Result{}, ErrInvalidKey
+		}
+		if err = unix.Fsetxattr(int(f.Fd()), uploadAttr, []byte(upload.ID+":"+key), unix.XATTR_CREATE); err != nil {
+			return Result{}, err
+		}
 	}
 	if err = f.Sync(); err != nil {
 		return Result{}, err
@@ -121,10 +142,14 @@ func (s *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 	if err := s.check(ctx, key); err != nil {
 		return nil, err
 	}
-	return openRegular(s.objects, key)
+	f, err := openRegular(s.objects, key)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
-func openRegular(dir int, key string) (io.ReadSeekCloser, error) {
+func openRegular(dir int, key string) (*os.File, error) {
 	fd, _, err := pin(dir, key)
 	if err != nil {
 		return nil, err
@@ -160,6 +185,19 @@ func (s *Local) stat(key string) (Info, error) {
 
 // Delete 只移除指定的正式对象。即使对象已不存在也同步目录，允许重试确认删除。
 func (s *Local) Delete(ctx context.Context, key string) error {
+	return s.remove(ctx, key, "", 0)
+}
+
+// RollbackUpload 仅删除携带相同上传编号和对象键且未超预留的对象。
+// 已不存在时仍同步目录。归属或大小不符返回 ErrUnverified 并保留原件。
+func (s *Local) RollbackUpload(ctx context.Context, key, id string, reserved int64) error {
+	if !validKey(id) || reserved < 0 {
+		return ErrUnverified
+	}
+	return s.remove(ctx, key, id, reserved)
+}
+
+func (s *Local) remove(ctx context.Context, key, id string, reserved int64) error {
 	s.life.RLock()
 	defer s.life.RUnlock()
 	if err := s.check(ctx, key); err != nil {
@@ -170,11 +208,37 @@ func (s *Local) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := s.stat(key); err != nil {
+	info, err := s.stat(key)
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return s.syncObjects(key)
 		}
 		return err
+	}
+	// 根目录独占，commit 串行化全部发布与删除，核对和 unlink 之间不能换件。
+	if id != "" {
+		if info.Size > reserved {
+			return ErrUnverified
+		}
+		f, e := openRegular(s.objects, key)
+		if e != nil {
+			return e
+		}
+		expected := id + ":" + key
+		buf := make([]byte, len(expected))
+		n, e := unix.Fgetxattr(int(f.Fd()), uploadAttr, buf)
+		if closeErr := f.Close(); closeErr != nil {
+			return closeErr
+		}
+		if errors.Is(e, unix.ENODATA) || errors.Is(e, unix.ERANGE) {
+			return ErrUnverified
+		}
+		if e != nil {
+			return e
+		}
+		if string(buf[:n]) != expected {
+			return ErrUnverified
+		}
 	}
 	if err := unix.Unlinkat(s.objects, key, 0); err != nil {
 		return err

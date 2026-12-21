@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func lockUser(ctx context.Context, tx pgx.Tx, owner string) error {
@@ -12,9 +13,12 @@ func lockUser(ctx context.Context, tx pgx.Tx, owner string) error {
 	return err
 }
 
-func external(ctx context.Context, tx pgx.Tx, r request) (resource, error) {
-	return one[resource](ctx, tx, "SELECT "+modelColumns+` FROM models WHERE owner_id=$1::text::uuid AND type='EXTERNAL'
- AND provider=$2 AND external_model_id=$3 AND deleted_at IS NULL FOR UPDATE`, r.owner, r.provider, r.externalID)
+func modelError(err error) error {
+	var dbErr *pgconn.PgError
+	if errors.As(err, &dbErr) && dbErr.Code == "23505" && dbErr.ConstraintName == "model_versions_model_id_label_key" {
+		return labelConflict
+	}
+	return err
 }
 
 func modelCount(ctx context.Context, tx pgx.Tx, owner string) (int64, error) {
@@ -24,15 +28,15 @@ func modelCount(ctx context.Context, tx pgx.Tx, owner string) (int64, error) {
 }
 
 func insertModel(ctx context.Context, tx pgx.Tx, r request) (resource, error) {
-	return one[resource](ctx, tx, `INSERT INTO models(owner_id,type,name,description,category,tags,provider,external_model_id,source_url)
- VALUES($1::text::uuid,$2,$3,coalesce($4,''),coalesce($5,''),coalesce($6::text[],'{}'),$7,$8,coalesce($9,'')) RETURNING `+modelColumns,
-		r.owner, r.kind, r.name, r.description, r.category, r.tags, r.provider, r.externalID, r.sourceURL)
+	return one[resource](ctx, tx, `INSERT INTO models(owner_id,type,name,description,category,tags)
+ VALUES($1::text::uuid,$2,$3,coalesce($4,''),coalesce($5,''),coalesce($6::text[],'{}')) RETURNING `+modelColumns,
+		r.owner, r.kind, r.name, r.description, r.category, r.tags)
 }
 
 func updateModel(ctx context.Context, tx pgx.Tx, r request) (resource, error) {
 	return one[resource](ctx, tx, `UPDATE models SET name=coalesce($3,name),description=coalesce($4,description),
- category=coalesce($5,category),tags=coalesce($6::text[],tags),source_url=coalesce($7,source_url),
- updated_at=clock_timestamp()`+owned+" RETURNING "+modelColumns, r.owner, r.id, r.name, r.description, r.category, r.tags, r.sourceURL)
+ category=coalesce($5,category),tags=coalesce($6::text[],tags),
+ updated_at=clock_timestamp()`+owned+" RETURNING "+modelColumns, r.owner, r.id, r.name, r.description, r.category, r.tags)
 }
 
 func versionCount(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
@@ -42,14 +46,14 @@ func versionCount(ctx context.Context, tx pgx.Tx, id string) (int64, error) {
 }
 
 func insertVersion(ctx context.Context, tx pgx.Tx, r request) (version, error) {
-	return one[version](ctx, tx, `INSERT INTO model_versions AS v(model_id,label,description,external_version_id)
- VALUES($1::text::uuid,$2,coalesce($3,''),coalesce($4,'')) RETURNING `+versionColumns, r.id, r.label, r.description, r.externalVersion)
+	return one[version](ctx, tx, `INSERT INTO model_versions AS v(model_id,label,description)
+ VALUES($1::text::uuid,$2,coalesce($3,'')) RETURNING `+versionColumns, r.id, r.label, r.description)
 }
 
 func updateDraft(ctx context.Context, tx pgx.Tx, r request) (version, error) {
 	return one[version](ctx, tx, `UPDATE model_versions v SET label=coalesce($3,label),description=coalesce($4,description),
- external_version_id=coalesce($5,external_version_id),updated_at=clock_timestamp()`+activeVersion+" AND status='DRAFT' RETURNING "+versionColumns,
-		r.id, r.versionID, r.label, r.description, r.externalVersion)
+ updated_at=clock_timestamp()`+activeVersion+" AND status='DRAFT' RETURNING "+versionColumns,
+		r.id, r.versionID, r.label, r.description)
 }
 
 func publishDraft(ctx context.Context, tx pgx.Tx, r request) (version, error) {
@@ -130,15 +134,15 @@ func saveLink(ctx context.Context, tx pgx.Tx, r request) (any, error) {
 }
 
 // 先解析版本所属模型，再锁父模型。等待删除事务后必须重新检查有效版本。
-func lockReferencedModel(ctx context.Context, tx pgx.Tx, r request) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `SELECT m.id::text FROM models m JOIN model_versions v ON v.model_id=m.id
+func lockReferencedModel(ctx context.Context, tx pgx.Tx, r request) (string, string, error) {
+	var id, kind string
+	err := tx.QueryRow(ctx, `SELECT m.id::text,m.type FROM models m JOIN model_versions v ON v.model_id=m.id
  WHERE m.owner_id=$1::text::uuid AND m.deleted_at IS NULL AND v.id=$2::text::uuid AND v.deleted_at IS NULL
- FOR UPDATE OF m`, r.owner, r.versionID).Scan(&id)
+ FOR UPDATE OF m`, r.owner, r.versionID).Scan(&id, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", versionMissing
+		return "", "", versionMissing
 	}
-	return id, err
+	return id, kind, err
 }
 
 func referenceCount(ctx context.Context, tx pgx.Tx, r request) (int64, bool, error) {
@@ -156,9 +160,7 @@ func insertReference(ctx context.Context, tx pgx.Tx, r request) error {
 }
 
 func deleteReference(ctx context.Context, tx pgx.Tx, r request) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM project_model_versions WHERE project_id=$1::text::uuid AND model_version_id=$2::text::uuid", r.projectID, r.versionID)
-	if err == nil && tag.RowsAffected() == 0 {
-		return versionMissing
-	}
+	_, err := tx.Exec(ctx, "DELETE FROM project_model_versions WHERE project_id=$1::text::uuid AND model_version_id=$2::text::uuid", r.projectID, r.versionID)
+
 	return err
 }

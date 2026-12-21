@@ -64,16 +64,15 @@ docker compose exec -T postgres sh -c \
 
 ### 数据集配置
 
-四项均为正十进制 int64，启动时读取，非法值阻止启动。既有部署未设置时使用以下默认值。
+三项均为正十进制 int64，启动时读取，非法值阻止启动。既有部署未设置时使用以下默认值。
 
 | 变量 | 默认值 | 含义 |
 | --- | ---: | --- |
-| DATA_PROJECT_QUOTA_BYTES | 5000000000 | 项目内按 File ID 去重后的逻辑容量，十进制字节 |
 | DATA_MAX_DATASETS_PER_USER | 1000 | 用户有效数据集数 |
 | DATA_MAX_FILES_PER_DATASET | 1000 | 每个数据集关联文件数 |
 | DATA_MAX_DATASETS_PER_PROJECT | 100 | 每个项目引用数据集数 |
 
-调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量或容量，零新增字节仍检查项目引用数。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
+调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量。项目容量仅统计本人 READY 文件去重字节数，旧项目容量变量不再读取。项目引用允许编辑组成，仍阻止删除。活跃计算占用仍阻止组成变更及删除。项目引用和解除均可重试。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
 
 ### 模型配置
 
@@ -86,15 +85,53 @@ Platform 启动时读取以下正十进制 int64。未设置时使用默认值�
 | MODEL_MAX_FILES_PER_VERSION | 1000 | 版本文件关联数 |
 | MODEL_MAX_VERSIONS_PER_PROJECT | 100 | 项目模型版本引用数 |
 
-降额保留存量，允许解除、替换和删除，禁止超限新增。模型只关联已有 File，不占用 Data 项目逻辑容量。版本标识上限固定为 64 字符。发布只冻结私有版本，运行与共享仍在规划中。见 [ADR-0010](docs/adr/0010-model-management.md) 和[私有模型](接口文档.md#私有模型)。
+本地只写 MANAGED，旧 EXTERNAL 登记、版本及清单由本人只读，保留旧关系及文件保护，可解除项目引用。降额保留存量，禁止超限新增。模型只关联已有 File，不占用 Data 项目逻辑容量。版本标识上限固定为 64 字符。发布只冻结私有版本，运行与共享仍在规划中。见 [ADR-0010](docs/adr/0010-model-management.md) 和[私有模型](接口文档.md#私有模型)。
 
 ### 文件存储部署
 
-Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。已有 `.env` 请补齐 [.env.example](.env.example)中的文件配置。开发环境可设 `STORAGE_ROOT=${HOME}/.local/share/opengmp/storage`。未设置时使用 `/srv/opengmp/storage`。根目录须为规范绝对路径，不能含符号链接。运行账号需要创建目录的权限，已有根目录及内部目录须归该账号所有且权限为 0700。需要支持 openat2、renameat2、flock 和目录 fsync 的本地文件系统，以及 /proc/self/fd。容器化 Platform 时将独立持久卷挂载到该路径。
+Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。已有 `.env` 请补齐 [.env.example](.env.example)中的文件配置。开发环境可设 `STORAGE_ROOT=${HOME}/.local/share/opengmp/storage`。未设置时使用 `/srv/opengmp/storage`。根目录须为规范绝对路径，不能含符号链接。运行账号需要创建目录的权限，已有根目录及内部目录须归该账号所有且权限为 0700。需要支持 openat2、renameat2、flock、user.* 扩展属性和目录 fsync 的本地文件系统，以及 /proc/self/fd。容器化 Platform 时将独立持久卷挂载到该路径。
 
-第一次启动只在无文件记录和空对象区配对，数据库 `file_storage` 与 `objects/.deployment` 保存同一标识。每个数据库与根目录只运行一个实例，备份、迁移和还原时需停服并成套处理，禁止单独复制标识或同时运行副本。标识不匹配、容量核对失败或未完成操作恢复失败时启动中止。检查挂载、数据库版本、权限及可用空间，修复后重启。不要手改容量或删除对象。重启只补偿未确认上传和继续已登记的删除。
+第一次启动只在无文件记录和空对象区配对，数据库 `file_storage` 与 `objects/.deployment` 保存同一标识。每个数据库与根目录只运行一个实例，备份、迁移和还原时需停服并成套处理，禁止单独复制标识或同时运行副本。标识不匹配、容量核对失败或无法安全隔离的恢复失败时启动中止。检查挂载、数据库版本、权限及可用空间，修复后重启。不要手改容量或删除对象。重启只补偿未确认上传和继续已登记的删除。
 
 所有容量以十进制字节计。单文件、用户容量、两级并发与超时须为正，磁盘安全余量允许为零。容量和上传限制的默认值见[环境模板](.env.example)，计量与恢复原则见 [ADR-0008](docs/adr/0008-file-management.md)。降低配额不影响已有文件读取和删除。反向代理应关闭上传请求缓冲，允许文件加 64 KiB 的请求体，按上传时限和下载耗时设置超时。
+
+### 文件恢复与门户暂断
+
+> **第一批验收发现数据丢失风险。** 专项修复前的版本若上传发生对象键冲突且冲突标记写库失败，重启或管理员恢复可能删除原件。冲突同时伴随临时清理失败时，在线恢复可能提前退还预留。遇到这些情况或无法确认对象归属时，暂停写入，保全数据库、对象区及日志，交由维护人员核查。[隔离环境复验](docs/knowledge/STATUS.md#file-专项复验)无法判定历史实例是否受损。完成只读核查与审批前，不要用下列重启或单项恢复步骤处理可疑记录。
+
+本版仍使用 000001 至 000006，无新增迁移。先升级上传客户端，按实际文件字节数自动发送唯一 `X-File-Size`，空文件传 0，见[浏览器示例](接口文档.md#上传)。项目统计响应移除 quota_bytes。回退前停止写入并成套备份，核查旧版容量、组成限制和外部写入权限，禁止回退到缺少 05-B 占用保护的版本。不要回滚数据表或解除历史授权。
+
+专项修复增加 Linux 文件扩展属性要求，无需变更数据库。根目录必须由可信的服务账号独占，禁止其他程序绕过 Storage 修改对象或属性。新上传在发布前将文件 UUID 与独立对象键写入同一 inode 的 `user.opengmp.upload.v1`，启动时会在临时区探测写入、同步、重命名和读取。先在隔离副本验证文件系统、备份还原工具和运行账号支持并保留扩展属性。不能把带待处理记录的库和根目录交给修复前的二进制恢复，旧程序可能误删对象。
+
+独占启动先清理并同步临时区，再核对部署绑定及容量，按文件编号推进。已记录冲突时保留原件，清理确认后只退还失败上传的预留。其余中断上传仅在对象不存在或归属证据匹配且大小不超过预留时回滚。缺失或不匹配的凭据、超预留对象及大小异常的待删对象均隔离，保留状态和计量，日志记录文件 UUID 和状态，继续扫描后项。清理、绑定、对账或系统性 I/O 故障阻止启动。旧 READY 的读取和合法删除不要求新属性。
+
+**可疑存量只读排查**　先暂停写入，按部署流程协调停服保全数据库一致性快照、完整存储根（含隐藏标识、临时区、属主、权限和扩展属性）及审计日志，限制副本访问。在只读副本按文件 UUID 参数查询并比对同时间点的计量及日志。
+
+```sql
+SELECT f.id, f.status, f.failure_code, f.reserved_bytes AS file_reserved,
+       u.used_bytes, u.reserved_bytes AS account_reserved
+FROM files f JOIN file_usage u ON u.user_id = f.owner_id
+WHERE f.id = $1::uuid;
+```
+
+逐项核实发布和清理证据。历史记录不得凭同名、同长度或同摘要补写归属。无法确认时继续隔离并交维护人员审核恢复方案，禁止手工改账、补标、删除对象或反复重启。
+
+针对未完成记录，管理员可在写入空闲期调用[单项恢复](接口文档.md#管理员单项恢复)。使用已登录的管理员浏览器，同源执行以下函数，传入脱敏运维日志中的 UUID。检查 HTTP 状态及服务端操作者、文件编号和结果日志。成功后核对文件状态与容量。409 时先等待在途操作结束。清理未确认或失败标记缺失时，只有排除可疑历史风险、完成成套保全并经批准后，才安排使用修复版独占清理。归属不明的原件继续隔离。500 时排查存储，503 时核对数据库可用性、锁等待和实际结算结果。管理员恢复等锁到期返回 503 file_unavailable，408 upload_timeout 仅适用于上传。
+
+```js
+async function recoverFile(id) {
+  const me = await fetch("/api/v1/users/me")
+  if (!me.ok) throw new Error(String(me.status))
+  return fetch("/api/v1/admin/files/" + encodeURIComponent(id) + "/recover", {
+    method: "POST",
+    headers: {"X-CSRF-Token": me.headers.get("X-CSRF-Token")}
+  })
+}
+```
+
+本地 PostgreSQL 迁移、Redis 与存储须健康。门户发现超时、网络不可达、限流或暂不可用时可启动。登录或回调按需重试发现，单次最多 5 秒，同一时刻最多一次，失败后间隔 1 秒。信任检查失败会拒绝启动或拒绝该次恢复，不缓存无效客户端。门户暂断不影响本地会话过期、账号校验与注销。`/healthz` 表示 HTTP 存活，`/readyz` 只检查本地表及 Redis，故障返回 503。
+
+### 启动 Platform
 
 启动 Platform 前，在 `.env` 中配置 OpenGMS 分配的 `OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET` 和已登记的 `OIDC_REDIRECT_URL`。启用 PKCE 前向运营方确认后端客户端的 S256 支持。生产部署使用公开的 HTTPS 回调地址和 Secure Cookie，并通过 HTTPS 反向代理访问 Platform。
 
@@ -136,7 +173,7 @@ go test -race -count=1 ./...
 
 ## 计算运行时
 
-Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 无对外 HTTP API。**单节点独立复验通过，适用范围有限**。见[复验报告](知识库报告.md#修复后独立复验)。
+Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 无对外 HTTP API。**单节点独立复验通过，适用范围有限**。见[当时的状态记录](docs/knowledge/STATUS.md#runtime-module)，原独立复验报告缺失。
 
 ### 部署和配置
 
@@ -185,7 +222,7 @@ TEST_COMPUTE=1 go test -race -count=1 -v -timeout=300s ./test/integration/comput
 docker ps -a --filter label=org.opengmp.runtime.owner
 ```
 
-查询可能包含其他实例，禁止按标签批量删除。独立补测方式见[复验报告](知识库报告.md#复验命令)。
+查询可能包含其他实例，禁止按标签批量删除。当前真实套件见[集成测试](test/integration/compute/)。
 
 ### 同节点数据交付部署
 

@@ -58,22 +58,18 @@ func (f *fileFixture) assertDB(t *testing.T, sql string, args ...any) {
 	}
 }
 
-func (f *fileFixture) assertQuota(t *testing.T, path string, used, limit int64) {
+func (f *fileFixture) assertQuota(t *testing.T, path string, used int64) {
 	t.Helper()
 	r := f.api(t, "GET", path+"/quota", "", 200)
-	var q struct {
-		Used  int64 `json:"used_bytes"`
-		Limit int64 `json:"quota_bytes"`
-	}
+	var q map[string]int64
 	checkFile(t, json.Unmarshal(r.body, &q))
-	if q.Used != used || q.Limit != limit {
-		t.Fatalf("got %s want %d/%d", r.body, used, limit)
+	if n, ok := q["used_bytes"]; !ok || len(q) != 1 || n != used {
+		t.Fatalf("got %s want used_bytes=%d", r.body, used)
 	}
 }
 
-// TestDataLifecycle 验证多对多关联、组成锁定、容量、软删除与文件保护。
+// TestDataLifecycle 验证多对多关联、动态组成、容量、软删除与文件保护。
 func TestDataLifecycle(t *testing.T) {
-	t.Setenv("DATA_PROJECT_QUOTA_BYTES", "6")
 	f := filesApp(t, nil)
 	a, b, c, d := f.upload(t, "ab"), f.upload(t, "ab"), f.upload(t, "cd"), f.upload(t, "e")
 	f.api(t, "POST", datasets, `{"name":"x","file_ids":[]}`, 400)
@@ -106,18 +102,22 @@ func TestDataLifecycle(t *testing.T) {
 	p, q := f.projectPath(t, "harness"), f.projectPath(t, "gee")
 	refs := p + datasets
 	f.api(t, "POST", refs, ref(x), 204)
-	f.api(t, "POST", refs, ref(x), 409)
+	f.api(t, "POST", refs, ref(x), 204)
 	f.api(t, "POST", refs, ref(y), 204)
 	f.api(t, "POST", q+datasets, ref(x), 204)
-	f.assertQuota(t, refs, 6, 6)
-	f.assertQuota(t, q+datasets, 4, 6)
-	expectProjectError(t, f.api(t, "POST", refs, ref(z), 409), "project_quota_exceeded")
+	f.assertQuota(t, refs, 6)
+	f.assertQuota(t, q+datasets, 4)
+	f.api(t, "POST", refs, ref(z), 204)
+	f.assertQuota(t, refs, 7)
+	f.api(t, "DELETE", refs+"/"+z, "", 204)
 	if !strings.Contains(string(f.api(t, "GET", refs, "", 200).body), `"total":2`) {
 		t.Fatal("incorrect project list")
 	}
-	f.api(t, "POST", files, fileIDs(c), 409)
-	f.api(t, "PUT", files, fileIDs(c), 409)
-	f.api(t, "DELETE", files+"/"+b, "", 409)
+	f.api(t, "POST", files, fileIDs(c), 204)
+	f.assertQuota(t, q+datasets, 6)
+	f.api(t, "DELETE", files+"/"+b, "", 204)
+	f.assertQuota(t, q+datasets, 4)
+	f.api(t, "PUT", files, fileIDs(a, b), 204)
 	f.api(t, "DELETE", item, "", 409)
 	patch := `{"name":"new","category":"C","description":"D","tags":["T"],"source":"S","source_url":"https://example.invalid/data","license":"L"}`
 	f.api(t, "PATCH", item, patch, 200)
@@ -129,8 +129,10 @@ func TestDataLifecycle(t *testing.T) {
 	}
 	f.api(t, "PATCH", item, `{"tags":[]}`, 200)
 	f.api(t, "DELETE", refs+"/"+x, "", 204)
-	f.assertQuota(t, refs, 4, 6)
-	f.api(t, "PUT", files, fileIDs(c), 409)
+	f.api(t, "DELETE", refs+"/"+x, "", 204)
+	f.assertQuota(t, refs, 4)
+	f.api(t, "PUT", files, fileIDs(c), 204)
+	f.assertQuota(t, q+datasets, 2)
 	f.api(t, "DELETE", q, "", 204)
 	f.api(t, "POST", q+datasets, ref(x), 404)
 	f.api(t, "PUT", files, fileIDs(b, a), 204)
@@ -139,6 +141,7 @@ func TestDataLifecycle(t *testing.T) {
 	f.api(t, "GET", item, "", 404)
 	f.api(t, "PATCH", item, patch, 404)
 	f.api(t, "POST", refs, ref(x), 404)
+	f.api(t, "DELETE", refs+"/"+x, "", 404)
 	f.assertDB(t, `SELECT deleted_at IS NOT NULL AND name='new' AND cardinality(tags)=0 AND NOT EXISTS(SELECT FROM dataset_files WHERE dataset_id=d.id) FROM datasets d WHERE id::text=$1`, x)
 	f.api(t, "POST", refs, ref(z), 204)
 	f.api(t, "DELETE", p, "", 204)
@@ -182,6 +185,7 @@ func TestDataIsolation(t *testing.T) {
 		expectProjectError(t, f.api(t, "GET", datasets+"/"+id, "", 404), "dataset_not_found")
 		expectProjectError(t, f.api(t, "POST", p+datasets, ref(id), 404), "dataset_not_found")
 		f.api(t, "DELETE", datasets+"/"+id, "", 404)
+		f.api(t, "DELETE", p+datasets+"/"+id, "", 404)
 	}
 	f.api(t, "POST", q+datasets, ref(x), 404)
 	f.api(t, "GET", q+datasets+"/quota", "", 404)
@@ -205,23 +209,25 @@ func TestDataLowerLimits(t *testing.T) {
 	x, y, z, w := f.dataset(t, a, b), f.dataset(t, a), f.dataset(t, c), f.dataset(t, a, b)
 	p := f.projectPath(t, "gee") + datasets
 	f.api(t, "POST", p, ref(x), 204)
-	t.Setenv("DATA_PROJECT_QUOTA_BYTES", "1")
 	t.Setenv("DATA_MAX_DATASETS_PER_USER", "3")
 	t.Setenv("DATA_MAX_FILES_PER_DATASET", "1")
 	t.Setenv("DATA_MAX_DATASETS_PER_PROJECT", "2")
 	f.reloadData(t)
-	f.assertQuota(t, p, 3, 1)
+	f.assertQuota(t, p, 3)
 	f.api(t, "GET", datasets+"/"+x, "", 200)
 	f.api(t, "GET", p, "", 200)
-	expectProjectError(t, f.api(t, "POST", p, ref(z), 409), "project_quota_exceeded")
+	f.api(t, "POST", p, ref(z), 204)
+	f.assertQuota(t, p, 4)
+	f.api(t, "DELETE", p+"/"+z, "", 204)
 	f.api(t, "POST", p, ref(y), 204)
+	f.api(t, "POST", p, ref(x), 204)
 	expectProjectError(t, f.api(t, "POST", p, ref(w), 409), "project_dataset_limit_exceeded")
 	t.Setenv("DATA_MAX_DATASETS_PER_PROJECT", "1")
 	f.reloadData(t)
-	f.assertQuota(t, p, 3, 1)
+	f.assertQuota(t, p, 3)
 	expectProjectError(t, f.api(t, "POST", p, ref(w), 409), "project_dataset_limit_exceeded")
 	f.api(t, "DELETE", p+"/"+x, "", 204)
-	f.assertQuota(t, p, 2, 1)
+	f.assertQuota(t, p, 2)
 	files := datasets + "/" + x + "/files"
 	expectProjectError(t, f.api(t, "POST", files, fileIDs(c), 409), "dataset_file_limit_exceeded")
 	f.api(t, "DELETE", files+"/"+b, "", 204)
@@ -233,7 +239,7 @@ func TestDataLowerLimits(t *testing.T) {
 	f.api(t, "POST", datasets, createData(a, b), 409)
 	f.dataset(t, c)
 	f.api(t, "DELETE", p+"/"+y, "", 204)
-	f.assertQuota(t, p, 0, 1)
+	f.assertQuota(t, p, 0)
 }
 
 // TestDataRollback 在多步骤写入中触发真实数据库错误，验证整个事务撤销。
@@ -254,12 +260,12 @@ func TestDataRollback(t *testing.T) {
 	f.exec(t, "DROP TRIGGER fault ON dataset_files")
 	f.exec(t, "CREATE TRIGGER fault AFTER INSERT ON project_datasets FOR EACH ROW EXECUTE FUNCTION reject_change()")
 	f.api(t, "POST", p+datasets, ref(x), 500)
-	f.assertQuota(t, p+datasets, 0, 5000000000)
+	f.assertQuota(t, p+datasets, 0)
 	f.exec(t, "DROP TRIGGER fault ON project_datasets")
 	f.api(t, "POST", p+datasets, ref(x), 204)
 	f.exec(t, "CREATE TRIGGER fault AFTER DELETE ON project_datasets FOR EACH ROW EXECUTE FUNCTION reject_change()")
 	f.api(t, "DELETE", p, "", 500)
-	f.assertQuota(t, p+datasets, 1, 5000000000)
+	f.assertQuota(t, p+datasets, 1)
 	f.exec(t, "DROP TRIGGER fault ON project_datasets")
 	f.api(t, "DELETE", p, "", 204)
 	f.exec(t, "CREATE TRIGGER fault AFTER DELETE ON dataset_files FOR EACH ROW EXECUTE FUNCTION reject_change()")

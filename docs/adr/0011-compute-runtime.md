@@ -1,6 +1,6 @@
 # ADR-0011 Compute 单节点计算运行时
 
-[决策索引](README.md) · Accepted（2026-12-16，仅限所有者确认的 Phase 05-A Q1～Q14）。[独立复验](../../知识库报告.md#修复后独立复验)为 PASS WITH LIMITATIONS，单节点阶段已结束。下述实现选择可演进。
+[决策索引](README.md) · Accepted（2026-12-16，仅限所有者确认的 Phase 05-A Q1～Q14）。[历史状态](../knowledge/STATUS.md#runtime-module)记载复验结果为 PASS WITH LIMITATIONS，单节点阶段已结束。下述实现选择可演进。
 
 ## 职责与取舍
 

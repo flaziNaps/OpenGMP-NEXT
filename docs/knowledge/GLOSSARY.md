@@ -10,7 +10,7 @@
 | OpenGMS | OpenGMS Portal、门户 | 本平台接入的外部身份提供方 | 门户支持的登录方式不等同于平台已接入能力 | 已确认 | [接入参考](../reference/identity-integration.md)、[登录](../../接口文档.md#发起登录) |
 | 平台服务 | Platform Service | 承载身份、项目、私有文件、科研数据集及私有模型资源 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
 | 任务服务 | Task Service | 负责工作流编排、调度和状态跟踪的规划服务 | 与计算执行区分 | 规划 | [服务表](../../README.md#项目架构与进度) |
-| 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 服务入口仍为空，已有内部运行时 | 部分实现 | [服务表](../../README.md#项目架构与进度) |
+| 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 入口负责恢复与巡检，无提交 API | 部分实现 | [服务表](../../README.md#项目架构与进度) |
 | 外部身份 | External identity、门户身份 | 由 `issuer` 和 `subject` 共同标识的门户身份 | 邮箱和旧系统标识不作为该组合键 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql) |
 | 本地用户 | Local user、平台账号 | 由平台 UUID 标识，具有本地角色和状态 | 项目所有者引用该 UUID，与门户标识分开 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql)、[项目迁移](../../migrations/000002_create_projects.up.sql) |
 | 登录事务 | Login transaction、state 关联记录 | 绑定浏览器发起的一次登录过程 | 回调时一次性消费，与登录后的会话分开 | 已确认 | [授权回调](../../接口文档.md#授权回调) |
@@ -49,6 +49,9 @@
 | 文件引用 | File Reference | 科研资源使用文件的业务关系，引用不转移所有权。数据集通过 dataset_files 关联文件 |
 | 文件生命周期 | File Lifecycle | 从登记上传到确认可用或失败，再从可用到删除的[状态转换](../adr/0008-file-management.md#q3-持久化文件状态机) |
 | 上传待确认 | `UPLOADING` | 已登记，尚未确认成功或完成补偿，物理对象可能已发布 |
+| 发布归属凭据 | UploadSource、xattr | 现行 Linux 实现将 File UUID 与对象键绑定于同一 inode，供中断上传回滚时核验。不能作为读取授权或 READY 证明 |
+| 独占清理 | Exclusive Cleanup | Storage 在独占根下清理并同步临时区。在线重试不能替代尚未确认的清理 |
+| 隔离 | ErrUnverified | 未能确认上传对象归属或超出预留时保留原件、状态与计量，启动继续扫描其他记录。系统性故障另行处理 |
 | 可用 | `READY` | 业务确认成功，可下载，满足数据集引用的状态前提 |
 | 上传失败 | `FAILED` | 必要补偿已完成，预留已释放 |
 | 删除中 | `DELETING` | 删除意图已登记，尚未完成结算，新读取被拒绝 |
@@ -56,11 +59,11 @@
 | 用户文件配额 | Storage Quota | 限制单用户文件已用与预留之和，不代表磁盘可用空间 |
 | 已用字节 | Used Bytes | READY 与 DELETING 的实际文件字节之和 |
 | 预留字节 | Reserved Bytes | UPLOADING 占用的额度，含尚未完成补偿的部分 |
-| 容量预留 | Quota Reservation | 写入前按上限原子占用额度，与登记同事务 |
+| 容量预留 | Quota Reservation | 写入前按唯一必填的 X-File-Size 精确占用额度，允许零，与登记同事务 |
 | 容量结算 | Quota Settlement | 成功按实计入，失败补偿后退还预留，删除确认后扣减已用 |
 | 上传准入 | Upload Admission | 写入前检查大小、并发、磁盘余量和用户配额，超限不排队 |
 | 补偿 | Compensation | 操作失败时清理本次对象并在确认后结算 |
-| 一致性协调 | Reconciliation | 依据数据库状态核对待处理操作和计量，回滚未确认上传或继续删除 |
+| 一致性协调 | Reconciliation | 依据数据库状态核对待处理操作和计量，按[归属与清理原则](../adr/0012-platform-assets.md#中断上传的归属与清理)回滚或隔离未确认上传，继续已登记的删除 |
 | 字节范围读取 | HTTP Range | 首期只响应单区间 GET，HEAD 忽略 Range |
 
 ## 科研数据集
@@ -76,11 +79,11 @@
 | 数据集文件关联 | Dataset-File Association | 本人 READY 文件与数据集之间的多对多关系，禁止重复，不复制对象 |
 | 项目数据集引用 | Project-Dataset Reference | 同一所有者的有效项目与数据集间的多对多关系，项目通过它引用科研数据 |
 | 文件组成 | Dataset Composition | 数据集关联的 File ID 集合 |
-| 组成锁定 | Composition Locking | 任一有效项目引用期间禁止增删或替换组成，普通元信息可改 |
+| 组成锁定 | Composition Locking | 项目引用允许换件，旧计算活跃占用期间仍禁止变更组成 |
 | 数据集元信息 | Dataset Metadata | 名称、描述、分类、标签、来源及链接、许可等。文件数和总字节由平台计算 |
 | 项目逻辑数据容量 | Logical Data Capacity | 每个项目对所引全部数据集按唯一 File ID 累加实长，等长或同摘要的不同 ID 分计，独立于用户已用字节与物理磁盘占用 |
-| 项目数据配额 | Project Data Quota | 逻辑容量上限，默认十进制 5 GB。零增量指新增引用未增加字节，仍受引用数限制 |
-| 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，任务占用待设计 |
+| 项目数据配额 | Project Data Quota | 历史 5 GB 硬限制已取消。现仅返回 used_bytes，仍受引用数限制 |
+| 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，旧计算占用也保护资产 |
 | 数据集软删除 | Dataset Soft Delete | 无项目引用时保留元信息并标记删除，同事务解除文件关联，保留文件和用户用量 |
 | 数据集数量限制 | Dataset Count Limit | 每用户有效数据集默认最多 1000 个，另限每集文件数和每项目引用数，见[配置](../../internal/platform/config/data.go) |
 
@@ -90,11 +93,18 @@
 
 | 术语 | 英文检索词 | 项目含义与边界 |
 | --- | --- | --- |
-| 模型 | Model | 用户独立拥有的科研计算资源。MANAGED 托管文件，EXTERNAL 登记外部身份 |
+| 模型 | Model | 用户独立拥有的科研计算资源。新增限 MANAGED。旧 EXTERNAL 本人只读，旧项目关系可重试和解除 |
 | 模型版本 | Model Version | UUID 标识一条版本记录。label 是模型内自定义标识，external_version_id 是可选的外部版本绑定 |
 | 私有版本发布 | DRAFT → PUBLISHED | 草稿通过完整性校验后冻结，可被项目引用。公开发布和运行就绪另行设计 |
 | 文件清单 | Manifest、Link | 文件关联 ID 标识清单项，File ID 标识本人文件，path 是版本内逻辑路径，与物理存储路径无关 |
 | 固定引用 | Project-Model Version | 项目绑定具体已发布版本 UUID，新增版本不会改变原引用 |
+
+## 同节点交付
+
+见 [ADR-0012](../adr/0012-platform-assets.md) 和[迁移 000006](../../migrations/000006_data_access.up.sql)。
+
+- 授权清单（access_entries）记录签发时冻结的文件编号、逻辑路径、大小与摘要。File 核对所有者和正式对象。
+- 活跃占用（occupied_assets）来自尚未 RELEASED 的授权。认领绑定运行实例，与执行许可分开。已认领时撤销或过期不等于释放。
 
 ## 计算运行时
 

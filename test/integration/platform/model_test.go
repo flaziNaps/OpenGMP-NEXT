@@ -38,6 +38,7 @@ func (f *fileFixture) version(t *testing.T, m, label string) string {
 func (f *fileFixture) published(t *testing.T, m, label string) string {
 	t.Helper()
 	id := f.version(t, m, label)
+	f.api(t, "POST", m+"/versions/"+id+"/files", modelFile(f.upload(t, "a"), "a"), 201)
 	f.api(t, "POST", m+"/versions/"+id+"/publish", "", 200)
 	return id
 }
@@ -62,7 +63,6 @@ func (f *fileFixture) modelPage(t *testing.T, path string, total int, ids ...str
 
 // TestModelLifecycle 验证清单、版本冻结、项目固定引用和删除保护。
 func TestModelLifecycle(t *testing.T) {
-	t.Setenv("DATA_PROJECT_QUOTA_BYTES", "1")
 	f := filesApp(t, nil)
 	a, b := f.upload(t, "abc"), f.upload(t, "def")
 	m := f.model(t, managedBody)
@@ -113,14 +113,15 @@ func TestModelLifecycle(t *testing.T) {
 	f.modelPage(t, refs, 1, id)
 	f.api(t, "POST", refs, modelRef(second), 204)
 	f.modelPage(t, refs, 2, second, id)
-	f.assertQuota(t, p+datasets, 0, 1)
+	f.assertQuota(t, p+datasets, 0)
 	f.usage(t, 3, 0)
 	f.api(t, "DELETE", refs+"/"+second, "", 204)
-	f.api(t, "DELETE", refs+"/"+second, "", 404)
+	f.api(t, "DELETE", refs+"/"+second, "", 204)
 	f.api(t, "DELETE", v, "", 409)
 	f.api(t, "DELETE", m, "", 409)
 	f.assertDB(t, "SELECT count(*)=2 AND (SELECT count(*) FROM model_version_files)=2 FROM model_versions WHERE deleted_at IS NULL")
 	f.api(t, "DELETE", v2, "", 204)
+	f.api(t, "DELETE", refs+"/"+second, "", 404)
 	f.api(t, "POST", m+"/versions", labelBody("v2"), 409)
 	expectProjectError(t, f.api(t, "DELETE", "/files/"+b, "", 409), "file_referenced")
 	f.api(t, "DELETE", p, "", 204)
@@ -134,36 +135,54 @@ func TestModelLifecycle(t *testing.T) {
 	f.api(t, "DELETE", "/files/"+b, "", 204)
 }
 
-// TestModelExternal 验证外部来源去重、绑定可选和软删除名额。
+// 直接加载旧版已发布登记，不经本地写接口创建。
+func (f *fileFixture) legacyVersion(t *testing.T) (string, string) {
+	t.Helper()
+	var m, v string
+	checkFile(t, f.db.QueryRow(t.Context(), `WITH old AS (
+ INSERT INTO models(owner_id,type,name,provider,external_model_id,source_url)
+ VALUES($1::text::uuid,'EXTERNAL','门户','P','M','https://example.invalid/model') RETURNING id)
+ INSERT INTO model_versions(model_id,label,status,published_at,external_version_id)
+ SELECT id,'legacy','PUBLISHED',now(),'remote' FROM old RETURNING model_id::text,id::text`, f.owner).Scan(&m, &v))
+	return "/models/" + m, v
+}
+
+// TestModelExternal 验证旧登记、版本、文件和引用保留，禁止新增及维护。
 func TestModelExternal(t *testing.T) {
-	t.Setenv("MODEL_MAX_MODELS_PER_USER", "1")
-	t.Setenv("MODEL_MAX_VERSIONS_PER_MODEL", "1")
 	f := filesApp(t, nil)
-	m := f.model(t, externalBody)
-	if "/models/"+modelID(t, f.api(t, "POST", "/models", externalBody, 200)) != m {
-		t.Fatal("duplicate model")
+	m, id := f.legacyVersion(t)
+	file := f.upload(t, "abc")
+	p := f.projectPath(t, "gee")
+	refs := p + "/model-versions"
+	f.exec(t, "INSERT INTO project_model_versions(project_id,model_version_id) VALUES($1::text::uuid,$2::text::uuid)", strings.TrimPrefix(p, "/projects/"), id)
+	var draft, link string
+	checkFile(t, f.db.QueryRow(t.Context(), "INSERT INTO model_versions(model_id,label) VALUES($1::text::uuid,'draft') RETURNING id::text", strings.TrimPrefix(m, "/models/")).Scan(&draft))
+	checkFile(t, f.db.QueryRow(t.Context(), "INSERT INTO model_version_files(model_version_id,file_id,path) VALUES($1::text::uuid,$2::text::uuid,'old') RETURNING id::text", draft, file).Scan(&link))
+	v := m + "/versions/" + draft
+	f.api(t, "POST", "/models", externalBody, 400)
+	other := *f
+	other.client = browser(t)
+	other.owner, other.headers = loginProjectUser(t, f.app, other.client, "project-user-b")
+	other.api(t, "GET", m, "", 404)
+	other.api(t, "DELETE", refs+"/"+id, "", 404)
+	other.api(t, "GET", v+"/files", "", 404)
+	for _, c := range []dataCall{{"PATCH", m, `{"name":"new"}`}, {"DELETE", m, ""}, {"POST", m + "/versions", labelBody("z")}, {"PATCH", v, labelBody("new")}, {"DELETE", v, ""}, {"POST", v + "/publish", ""}, {"POST", v + "/files", modelFile(file, "b")}, {"PUT", v + "/files/" + link, modelFile(file, "b")}, {"DELETE", v + "/files/" + link, ""}} {
+		f.api(t, c.method, c.path, c.body, 409)
 	}
-	f.api(t, "POST", "/models", managedBody, 409)
-	f.api(t, "PATCH", m, `{"provider":"z"}`, 400)
-	f.api(t, "PATCH", m, `{"source_url":"","tags":["x"]}`, 200)
-	v := m + "/versions/" + f.version(t, m, "draft")
-	f.api(t, "POST", m+"/versions", labelBody("v"), 409)
-	f.api(t, "DELETE", v, "", 204)
-	f.api(t, "POST", m+"/versions", labelBody("draft"), 409)
-	v = m + "/versions/" + f.version(t, m, "unlocked")
-	f.api(t, "PATCH", v, `{"external_version_id":"rev/2"}`, 200)
-	f.api(t, "PATCH", v, `{"external_version_id":""}`, 200)
-	r := f.api(t, "POST", v+"/publish", "", 200)
-	for _, want := range []string{`"external_version_id":""`, `"status":"PUBLISHED"`, `"published_at":"`} {
-		if !strings.Contains(string(r.body), want) {
-			t.Fatal(string(r.body))
-		}
+	f.modelPage(t, refs, 1, id)
+	f.api(t, "POST", refs, modelRef(id), 204)
+	f.modelPage(t, v+"/files", 1, link)
+	f.api(t, "DELETE", "/files/"+file, "", 409)
+	for range 2 {
+		f.api(t, "DELETE", refs+"/"+id, "", 204)
 	}
-	f.api(t, "PATCH", v, `{"external_version_id":"new"}`, 409)
-	f.api(t, "DELETE", m, "", 204)
-	if f.model(t, externalBody) == m {
-		t.Fatal("restored deleted model")
+	f.api(t, "POST", refs, modelRef(id), 409)
+	f.modelPage(t, refs, 0)
+	if !strings.Contains(string(f.api(t, "GET", m, "", 200).body), `"provider":"P"`) || !strings.Contains(string(f.api(t, "GET", m+"/versions/"+id, "", 200).body), `"external_version_id":"remote"`) {
+		t.Fatal("legacy data changed")
 	}
+	f.assertDB(t, "SELECT count(*)=2 AND bool_and(deleted_at IS NULL) FROM model_versions")
+	f.api(t, "DELETE", "/files/"+file, "", 409)
 }
 
 // TestModelIsolation 验证写保护、所有权、非就绪文件和发布时复核。
@@ -172,14 +191,14 @@ func TestModelIsolation(t *testing.T) {
 	base := f.app.server.URL + "/api/v1/models"
 	sendProject(t, browser(t), "GET", base, nil, "", 401)
 	sendProject(t, f.client, "POST", base, nil, managedBody, 403)
-	m := f.model(t, externalBody)
+	m := f.model(t, managedBody)
 	id := f.published(t, m, "v")
 	v := m + "/versions/" + id
 	other := *f
 	other.client = browser(t)
 	other.owner, other.headers = loginProjectUser(t, f.app, other.client, "project-user-b")
 	other.modelPage(t, "/models", 0)
-	own := other.model(t, externalBody)
+	own := other.model(t, managedBody)
 	if own == m {
 		t.Fatal("shared identity")
 	}
@@ -236,7 +255,7 @@ func TestModelRollback(t *testing.T) {
 	f.api(t, "GET", "/files/"+a, "", 200)
 }
 
-// TestModelSourceSize 用四字节字符覆盖外部来源复合唯一索引的长度边界。
+// TestModelSourceSize 验证旧来源长度边界也不能绕过写入限制。
 func TestModelSourceSize(t *testing.T) {
 	f := filesApp(t, nil)
 	var text strings.Builder
@@ -248,6 +267,6 @@ func TestModelSourceSize(t *testing.T) {
 		return `{"type":"EXTERNAL","name":"x","provider":"` + string(chars[:n]) + `","external_model_id":"` + string(chars[128:]) + `"}`
 	}
 	f.api(t, "POST", "/models", body(129), 400)
-	f.model(t, body(128))
-	f.api(t, "POST", "/models", body(128), 200)
+	f.api(t, "POST", "/models", body(128), 400)
+	f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM models)")
 }

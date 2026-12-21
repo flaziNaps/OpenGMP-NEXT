@@ -31,15 +31,16 @@ import (
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 )
 
+// TestAccessAuthorization 验证交付清单、凭据和占用的完整生命周期。
 func TestAccessAuthorization(t *testing.T) {
 	f := filesApp(t, nil)
 	ctx := t.Context()
-	s := access.Service{Pool: f.db, Objects: f.objects}
+	s := access.Service{Pool: f.db, Files: f.service}
 	a, b := f.upload(t, "3"), f.upload(t, "4")
 	d := f.dataset(t, a)
 	conflict := f.dataset(t, a, b)
-	m := f.model(t, externalBody)
-	empty := f.published(t, m, "remote")
+	m := f.model(t, managedBody)
+	_, empty := f.legacyVersion(t)
 	v := f.version(t, m, "local")
 	path := m + "/versions/" + v
 	f.api(t, "POST", path+"/files", modelFile(a, "dir/a"), 201)
@@ -118,6 +119,7 @@ func TestAccessAuthorization(t *testing.T) {
 	call("release", secret, "", recovery, 200)
 	call("grant", secret, ticket.Token, recovery, 403)
 	f.api(t, "DELETE", path, "", 204)
+	f.api(t, "PUT", datasets+"/"+d+"/files", fileIDs(b), 204)
 	f.api(t, "DELETE", datasets+"/"+d, "", 204)
 	f.api(t, "DELETE", datasets+"/"+conflict, "", 204)
 	f.api(t, "DELETE", "/files/"+a, "", 409)
@@ -171,6 +173,7 @@ func transferChild(t *testing.T) {
 	}
 }
 
+// TestAccessProcess 在不同进程中验证交付、计算、故障和恢复。
 func TestAccessProcess(t *testing.T) {
 	if os.Getenv("ACCESS_CHILD") == "1" {
 		transferChild(t)
@@ -205,7 +208,7 @@ func TestAccessProcess(t *testing.T) {
 				f.api(t, "POST", p+"/files", modelFile(id, name), 201)
 			}
 			f.api(t, "POST", p+"/publish", "", 200)
-			s := access.Service{Pool: f.db, Objects: f.objects}
+			s := access.Service{Pool: f.db, Files: f.service}
 			files := []string{a}
 			if size != 0 {
 				files = append(files, largeUpload(t, f, size))
@@ -408,6 +411,7 @@ func largeUpload(t *testing.T, f *fileFixture, size int64) string {
 	checkFile(t, e)
 	req.Header = f.headers.Clone()
 	req.Header.Set("Content-Type", m.FormDataContentType())
+	req.Header.Set("X-File-Size", fmt.Sprint(size))
 	go func() {
 		part, err := m.CreateFormFile("file", "large")
 		if err == nil {
@@ -458,19 +462,23 @@ func measureRSS(t *testing.T, size int64, pid int) func() {
 	return func() { close(done); p := <-result; t.Logf("bytes=%d platformRSS=%d computeRSS=%d", size, p[0], p[1]) }
 }
 
+// TestAccessWriteRace 验证签发与资产修改互斥，项目引用不冻结组成。
 func TestAccessWriteRace(t *testing.T) {
 	for _, kind := range []string{"file", "dataset", "version", "model"} {
 		t.Run(kind, func(t *testing.T) {
 			f := filesApp(t, nil)
-			s := access.Service{Pool: f.db, Objects: f.objects}
+			s := access.Service{Pool: f.db, Files: f.service}
 			a, b := f.upload(t, "a"), f.upload(t, "b")
 			method, path, body := "DELETE", "/files/"+a, ""
 			q := access.Selection{Files: []string{a}}
 			switch kind {
 			case "dataset":
-				d := f.dataset(t, a)
+				c := meta(t, f.post(t, "c", "c", "", "", 201)).ID
+				old, newIDs := []string{a, c}, []string{b, meta(t, f.post(t, "d", "d", "", "", 201)).ID}
+				d := f.dataset(t, old...)
+				f.api(t, "POST", f.projectPath(t, "gee")+datasets, ref(d), 204)
 				q = access.Selection{Datasets: []string{d}}
-				method, path, body = "PUT", datasets+"/"+d+"/files", fileIDs(b)
+				method, path, body = "PUT", datasets+"/"+d+"/files", fileIDs(newIDs...)
 			case "model", "version":
 				m := f.model(t, managedBody)
 				v := f.version(t, m, "local")
@@ -495,20 +503,30 @@ func TestAccessWriteRace(t *testing.T) {
 			case 204:
 				if kind == "dataset" {
 					checkFile(t, issue)
-					f.assertDB(t, "SELECT count(*)=1 AND bool_and(file_id=$1::text::uuid) FROM occupied_assets", b)
+
 				} else if issue == nil {
 					t.Fatal("deleted asset authorized")
 				}
 			default:
 				t.Fatal(r.status)
 			}
+			if kind == "dataset" {
+				f.assertDB(t, `SELECT count(*)=2 AND count(DISTINCT file_id)=2 AND
+ bool_and(file_id IN (SELECT file_id FROM dataset_files)) FROM occupied_assets`)
+				expected := a
+				if r.status == 204 {
+					expected = b
+				}
+				f.assertDB(t, "SELECT EXISTS(SELECT FROM occupied_assets WHERE file_id=$1::text::uuid)", expected)
+			}
 		})
 	}
 }
 
+// TestAccessGrantRace 验证执行许可与撤销、到期和释放的竞争。
 func TestAccessGrantRace(t *testing.T) {
 	f := filesApp(t, nil)
-	s := access.Service{Pool: f.db, Objects: f.objects}
+	s := access.Service{Pool: f.db, Files: f.service}
 	a := f.upload(t, "a")
 	secret := rand.Text() + rand.Text()
 	handler := s.Handler(secret)
@@ -565,5 +583,114 @@ func TestAccessGrantRace(t *testing.T) {
 				t.Fatal("termination")
 			}
 		})
+	}
+}
+
+// TestAccessOpen 在读取第一块前撤销未认领授权，验证连接归还、旧流可读和新读拒绝。
+func TestAccessOpen(t *testing.T) {
+	f := filesApp(t, nil)
+	id := f.upload(t, "abc")
+	s := access.Service{Pool: f.db, Files: f.service}
+	ticket, err := s.Issue(t.Context(), f.owner, access.Selection{Files: []string{id}})
+	checkFile(t, err)
+	secret := rand.Text() + rand.Text()
+	handler := s.Handler(secret)
+	read := func() *httptest.ResponseRecorder {
+		body, _ := json.Marshal(delivery.Request{ID: ticket.ID, File: id})
+		r := httptest.NewRequest("POST", "/internal/access/file", bytes.NewReader(body))
+		r.Header.Set("X-Service-Key", secret)
+		r.Header.Set("X-Access-Token", ticket.Token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	f.exec(t, "UPDATE files SET status='DELETING'")
+	if read().Code != 403 {
+		t.Fatal("non-ready read")
+	}
+	f.exec(t, "UPDATE files SET status='READY',size_bytes=2")
+	if read().Code != 503 {
+		t.Fatal("wrong size")
+	}
+	f.exec(t, "UPDATE files SET size_bytes=3")
+	key := f.key(t, id)
+	checkFile(t, f.objects.Delete(t.Context(), key))
+	if read().Code != 503 {
+		t.Fatal("missing object")
+	}
+	_, err = f.objects.Put(t.Context(), key, strings.NewReader("abc"))
+	checkFile(t, err)
+	f.objects.readStarted = make(chan struct{})
+	f.objects.resumeRead = make(chan struct{})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- read() }()
+	select {
+	case <-f.objects.readStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream not started")
+	}
+	if f.db.Stat().AcquiredConns() != 0 {
+		t.Fatal("stream holds connection")
+	}
+	checkFile(t, s.Revoke(t.Context(), f.owner, ticket.ID))
+	if read().Code != 403 {
+		t.Fatal("read after release")
+	}
+	f.send(t, "DELETE", "/"+id, "", 204)
+	close(f.objects.resumeRead)
+	if w := <-done; w.Code != 200 || w.Body.String() != "abc" {
+		t.Fatal("in-flight stream lost")
+	}
+}
+
+// TestAccessDisconnect 用真实 HTTP 断开慢读，确认连接和已打开的文件描述符均归还。
+func TestAccessDisconnect(t *testing.T) {
+	f := filesApp(t, nil)
+	id := f.upload(t, "abc")
+	key := f.key(t, id)
+	s := access.Service{Pool: f.db, Files: f.service}
+	ticket, err := s.Issue(t.Context(), f.owner, access.Selection{Files: []string{id}})
+	checkFile(t, err)
+	secret := rand.Text() + rand.Text()
+	srv := httptest.NewServer(s.Handler(secret))
+	defer srv.Close()
+	f.objects.readStarted = make(chan struct{})
+	f.objects.resumeRead = make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	body, _ := json.Marshal(delivery.Request{ID: ticket.ID, File: id})
+	req, err := http.NewRequestWithContext(ctx, "POST", srv.URL+"/internal/access/file", bytes.NewReader(body))
+	checkFile(t, err)
+	req.Header.Set("X-Service-Key", secret)
+	req.Header.Set("X-Access-Token", ticket.Token)
+	done := make(chan error, 1)
+	go func() {
+		resp, e := srv.Client().Do(req)
+		if e == nil {
+			resp.Body.Close()
+		}
+		done <- e
+	}()
+	select {
+	case <-f.objects.readStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream not started")
+	}
+	cancel()
+	if !errors.Is(<-done, context.Canceled) {
+		t.Error("client did not cancel")
+	}
+	close(f.objects.resumeRead)
+	srv.Close()
+	if f.db.Stat().AcquiredConns() != 0 {
+		t.Fatal("connection leaked")
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	checkFile(t, err)
+	for _, entry := range entries {
+		target, e := os.Readlink("/proc/self/fd/" + entry.Name())
+		if e == nil && filepath.Base(target) == key {
+			t.Fatal("object descriptor leaked")
+		}
 	}
 }

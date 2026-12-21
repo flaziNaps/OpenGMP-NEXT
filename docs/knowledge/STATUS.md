@@ -4,20 +4,42 @@
 
 原基线 `94d1c9b`，按仓库可见范围静态核对。Storage、File 及关联产品条目以 `023a546` 为基线，03-C 与 04-A 增量分别见 [Data Module](#data-module) 与 [Model Module](#model-module)。已实现表示列出的行为有实现代码，部分实现表示仅覆盖部分需求，仅有工程骨架表示只有空入口或占位，规划中表示清单有目标但未见对应能力，待确认表示范围仍未确定。优先级与删除线均不能单独证明交付。
 
+## File 专项复验
+
+**PASS WITH LIMITATIONS，2026-12-21。** `bf7780a` 加未提交专项修复，入场 47 项指纹匹配。原貌六项中仅 [TestFileProcessCrash](../../test/integration/platform/file_recovery_test.go) 失败。依据 [R17、R18](../adr/0012-platform-assets.md#中断上传的归属与清理) 调整其恢复断言并新增[独立测试](../../test/integration/platform/file_review_linux_test.go)。复验未改生产代码。保留下方[初验 FAIL](#第一批独立验收)供追溯。
+
+- **F1 归属保护。** 旧夹具在手工登记后裸 Put，已发布的无凭据原件与冲突丢标记场景无法可靠区分。连续两次重启均保留 UPLOADING、原件和预留，既有 READY 仍可读。写入中未发布的记录清理后退款。真实 HTTP 发布后杀进程，恢复前核验凭据匹配，恢复后 FAILED、对象移除、仅退一次。
+- **F2 清理与结算。** [File](../../internal/platform/file/service.go) 分别保留冲突、持久性及清理信号。空标记、旧 exists 或带 cleanup 后缀的待确认上传禁止在线结算。独占清理后，已明确冲突只结算失败上传，原件保留。[专项测试](../../test/integration/platform/file_fix_test.go) 覆盖清理阻塞、标记回包丢失、物理回滚后数据库结算失败及重复重启。
+- **F3 期限与拒绝。** [文件错误](../../接口文档.md#文件错误)的 408 仅限上传，非上传等锁到期为 503，明确互斥或上传归属不明为 409。真实配额竞争、二进制中断及断连回归通过。见 [Q14](OPEN-QUESTIONS.md)。
+- **实现与部署。** [Linux Local](../../internal/platform/storage/object_linux.go) 在发布前将 File UUID 和对象键作为 `user.opengmp.upload.v1` 写入临时 inode。旧 READY 的下载与合法删除无需该属性。部署要求可信独占根，先核实目标文件系统及备份还原能保留属性。不得凭大小、时间或摘要补写凭据，也不能让旧二进制恢复待处理数据。详见[运维说明](../../README.md#文件恢复与门户暂断)。
+- **验证范围。** Linux ext4、PostgreSQL 17.12、Redis 8.12.2、Docker 29.1.3、Mock OIDC。定向竞态三轮、普通及竞态全仓均通过，含大文件、旧 05-B 多进程交付与恢复。属性故障用隔离进程注入，备份仅测临时副本。未验证正式门户、生产卷、真实断电或历史损失。此结论不涵盖整个 05-B 或第二批。
+
+## 第一批独立验收
+
+**FAIL，2026-12-20。** 受验对象为 `bf7780a` 加未提交第一批改动，入场时 42 个文件原始字节摘要均匹配。按[所有者确认范围](../adr/0012-platform-assets.md)评估。本节保留专项修复前的差异，后文各阶段的行为、配置及测试数字均按当时基线保留。
+
+- [Platform](../../internal/platform/server.go) 检查本地依赖，门户暂断可启动。[路由](../../internal/platform/router.go)负责探针和装配，用户写入仍校验会话、角色要求、Origin 与 CSRF。Mock OIDC 的启动、信任拒绝、旧会话和并发恢复已回归，正式联调未测。
+- [File](../../internal/platform/file/service.go) 统一打开正式对象，上传按必填实长预留。启动按主键扫描，异常大小隔离，在线管理员恢复与全实例写操作互斥。[独立补测](../../test/integration/platform/first_batch_test.go)确认等锁跨过票据到期后拒读并关闭句柄，持续存储错误阻止启动。
+- **初验时待修复，后续见 [File 专项复验](#file-专项复验)**。TestBatchCollision 在已知键冲突且冲突标记无法持久化时，启动与管理员恢复均误删等长原件。TestBatchCleanup 在冲突和清理失败并存时复现独占重启前预留被释放。TestBatchRecoveryTimeout 复现恢复等锁返回未声明的 408。修复后须复跑两种恢复、复合故障、重复启动、计量、互斥及全仓竞态。不能把启动成功当作数据安全证明。
+- [Data](../../internal/platform/data/service.go) 保留数量检查与用户配额，项目仅统计 used_bytes。合成元数据覆盖跨 5 GB 去重和多项目换件。[Model](../../internal/platform/model/service.go) 新增限 MANAGED，旧 EXTERNAL 本人只读，已有项目关系可重试和解除。两类关系支持可见目标的重复关联与解除，项目软删除回滚和并发解除已测。
+- [旧交付链路](../../internal/platform/access/) 及 [Compute 恢复](../../cmd/compute/main.go) 沿用 [000006](../../migrations/000006_data_access.up.sql) 认领、执行许可和占用保护。原貌普通、竞态全仓含真实 Docker、多进程、损坏、拒绝、故障恢复及大输入均通过。新增断言暴露上述缺陷。本次不构成整个 05-B 的独立验收，未进入第二批。
+
+当前树缺少 04-A、05-A 引用的历史独立报告。`de97c6f` 同名文件属于 03-C-K，不能作为这两个阶段的证据。
+
 ## 按模块查
 
 | 模块 | 状态 | 范围与实现依据 |
 | --- | --- | --- |
-| Platform 启动与配置 | 已实现 | [入口](../../cmd/platform/main.go)、[配置校验](../../internal/platform/config/config.go)、[健康检查](../../internal/platform/auth/handler.go) |
+| Platform 启动与配置 | 已实现 | [入口](../../cmd/platform/main.go)、[配置校验](../../internal/platform/config/config.go)、[健康检查](../../internal/platform/router.go) |
 | Platform 身份与本地用户 | 已实现 | [OIDC、会话、注销和中间件](../../internal/platform/auth/)、[本地身份映射与状态](../../internal/platform/user/)。正式门户联调见 Q01 |
 | Platform 私人项目 | 已实现 | [处理器](../../internal/platform/project/handler.go)、[存储](../../internal/platform/project/repository.go)支持项目元数据增删改查，见 ADR-0005、ADR-0006 |
 | Platform 物理文件存储 | 已实现 | [Storage Module](#storage-module) 提供独立的 Linux 本地对象操作，已接入 Platform 启动流程 |
-| Platform 私有文件 | 已实现 | [File Module](#file-module) 支持私有文件上传、分页查询、改名、下载、删除和用户配额管理 |
+| Platform 私有文件 | [专项限定通过](#file-专项复验) | [File Module](#file-module) 支持私有文件上传、分页查询、改名、下载、删除和用户配额管理 |
 | Platform 科研数据集 | 已实现 | [Data Module](#data-module) 管理个人数据集、项目引用、逻辑容量和引用保护 |
-| Platform 私有模型 | 已实现，限定环境验收通过 | [Model Module](#model-module) 管理模型、版本、清单和固定引用 |
+| Platform 私有模型 | 已实现，旧验收限 04-A | [Model Module](#model-module) 管理模型、版本、清单和固定引用 |
 | Platform 资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
 | Task | 仅有工程骨架 | [入口](../../cmd/task/main.go) 为空，编排见 Q06 |
-| Compute | 部分实现，Runtime 限定通过 | [入口](../../cmd/compute/main.go) 为空，已有内部 [Runtime Module](#runtime-module) |
+| Compute | 部分实现，Runtime 限定通过 | [入口](../../cmd/compute/main.go) 执行本地恢复与巡检，已有内部 [Runtime Module](#runtime-module) |
 
 ## 按产品编号查
 
@@ -67,6 +89,8 @@
 
 ## File Module
 
+以下为 03-B 至 04-A 历史，当前上传与恢复见 [File 专项复验](#file-专项复验)。
+
 03-B 的[后端源码](../../internal/platform/file/)、迁移、接口契约和测试已随 `023a546` 提交。文件归本地用户所有，项目引用和项目逻辑容量由 [03-C](#data-module) 实现。设计决策见 [ADR-0008](../adr/0008-file-management.md)。
 
 - [服务启动](../../internal/platform/server.go)在独占 Storage 并恢复临时区后调用 [file.New](../../internal/platform/file/service.go)，完成恢复才开放路由。[Local 扩展](../../internal/platform/storage/capabilities_linux.go)提供 Bind、Available、OpenSeek，保留原 [Storage 接口](../../internal/platform/storage/storage.go)。File 通过对象接口访问，无需物理路径。
@@ -100,6 +124,8 @@
 
 ## Data Module
 
+以下为 03-C 历史，引用锁定与字节准入已被 [ADR-0012](../adr/0012-platform-assets.md) 部分替代。
+
 03-C-K 核对本地 `master` 的 `846fa6bd22872b7db80520ff8ea94f2982459afb` 加未提交的 03-C 工作区。以下为静态实现依据，决策范围见 [ADR-0009](../adr/0009-data-management.md)。
 
 - [Platform](../../internal/platform/server.go) 调用 [auth.Router](../../internal/platform/auth/handler.go)，挂载 [data.Register](../../internal/platform/data/handler.go) 的 13 个操作，`/readyz` 增查 Data 三表。[中间件](../../internal/platform/auth/middleware.go)检查会话和账号，写入含 PUT 校验 Origin 与 CSRF。以 CurrentUserID 限定本人有效资源，越权与缺失同类返回 404，无 Storage Key 或路径。见[接口](../../接口文档.md#科研数据集)和 [OpenAPI](../../api/openapi/platform-auth.yaml)。
@@ -128,13 +154,15 @@
 - `go test -count=1 -v ./test/unit/data` 通过 3 项顶层[单测](../../test/unit/data/data_test.go)。TestDataValidation、TestDataConfig、TestUsage 检查参数、配置与字节准入。
 - `go test -count=1 -v ./test/integration/platform -run '^(TestData.*|TestFileLifecycle|TestFileDownloadDelete|TestIntegrationProject.*)$'` 通过 13 项顶层测试（含子测试共 45 项）。[TestDataLifecycle、TestDataIsolation、TestDataLowerLimits、TestDataRollback、TestDataPage、TestDataReadiness](../../test/integration/platform/data_test.go) 覆盖重叠文件计量、所有权、降额、故障回滚、分页与缺表保护。[TestDataConcurrency](../../test/integration/platform/data_concurrency_test.go) 检查阻塞链及终态，10 个子场景覆盖删除与关联、组成与引用、最后文件、四项限制和反序输入。另含 [TestFileLifecycle](../../test/integration/platform/file_test.go)、[TestFileDownloadDelete](../../test/integration/platform/file_recovery_test.go) 和 [TestIntegrationProject 系列四项](../../test/integration/platform/project_test.go)。
 
-**03-C 开发报告转述**（工作区根目录《开发报告.md》第 2、10、11 节）。同版本系统、Go、PostgreSQL、Redis 与 Mock OIDC，启用 TEST_FILE_LARGE=1。报告称最终单元 20、全仓 51、race 51、集成 31 项顶层测试分别通过，均无跳过，vet 无诊断。首次 CSRF 夹具错误已修正，race 首次未启用 cgo，随后用 GCC 13 重跑。03-C-K 未复跑全仓、race、vet 及大文件往返。
+**03-C 开发报告转述**（当时开发记录第 2、10、11 节）。同版本系统、Go、PostgreSQL、Redis 与 Mock OIDC，启用 TEST_FILE_LARGE=1。报告称最终单元 20、全仓 51、race 51、集成 31 项顶层测试分别通过，均无跳过，vet 无诊断。首次 CSRF 夹具错误已修正，race 首次未启用 cgo，随后用 GCC 13 重跑。03-C-K 未复跑全仓、race、vet 及大文件往返。
 
 **边界**　未验证 Compose 17/8、正式门户、Data 提交回包丢失、生产规模及长期锁竞争与性能。提交结果不明时需重查。无前端页面、正式版本与完整科研复现、外部数据接入、地理解析与可视化、分布式访问、Task 占用或 Compute 结果管理。见[未来目标](../adr/0009-data-management.md#未来发展目标)与 [Q07、Q10、Q14](OPEN-QUESTIONS.md)。
 
 ## Model Module
 
-**Phase 04-A · PASS WITH LIMITATIONS**　2026-12-15 独立验收本地 master 的 `f8efed4` 加未提交工作区。私有资源管理范围已实现，隔离环境回归通过。正式部署组合与长期负载未验证。需求边界见 [ADR-0010](../adr/0010-model-management.md)，逐项证据见[知识库报告](../../知识库报告.md)。
+以下为 04-A 历史，外部模型写入范围已由 [ADR-0012](../adr/0012-platform-assets.md) 收窄。
+
+**Phase 04-A · PASS WITH LIMITATIONS**　2026-12-15 独立验收本地 master 的 `f8efed4` 加未提交工作区。私有资源管理范围已实现，隔离环境回归通过。正式部署组合与长期负载未验证。需求边界见 [ADR-0010](../adr/0010-model-management.md)，原逐项报告缺失。
 
 - [路由](../../internal/platform/model/handler.go)接入 [Platform](../../internal/platform/auth/handler.go)，18 项[操作](../../接口文档.md#私有模型)覆盖个人登记、检索、草稿、发布、清单和项目引用。沿用 OIDC、Redis 会话、本地用户、Origin 与 CSRF。GET 用只读 REPEATABLE READ，写入用 READ COMMITTED。
 - 在 000004 后执行[迁移 000005](../../migrations/000005_create_models.up.sql)。models 按用户和外部来源对有效登记建部分唯一索引。model_versions 对模型与标识全表唯一，检查状态与发布时间一致。model_version_files 以版本和路径防重，project_model_versions 以项目和版本为主键，均有反向索引。两级实体软删除，解除关系直接删关联行。/readyz 检查表和必要列，不能验证索引齐全。
@@ -150,7 +178,7 @@ Go 1.27.4、PostgreSQL 16.16、Redis 7.0.15、Mock OIDC。独立复跑[单测](.
 
 ## Runtime Module
 
-**Phase 05-A 已结束 · PASS WITH LIMITATIONS（2026-12-16）**　本地 `c555d2f` 加修复后未提交工作区。见 [ADR-0011](../adr/0011-compute-runtime.md) 和[独立复验](../../知识库报告.md#修复后独立复验)。[Compute](../../cmd/compute/main.go) 仍无服务接口，Task 尚未接入。05-B 进入需求讨论，范围待确认。
+**Phase 05-A 已结束 · PASS WITH LIMITATIONS（2026-12-16）**　本地 `c555d2f` 加修复后未提交工作区。见 [ADR-0011](../adr/0011-compute-runtime.md)（原独立复验报告缺失）。[Compute](../../cmd/compute/main.go) 仍无服务接口，Task 尚未接入。当时 05-B 尚在讨论，现状见[第一批独立验收](#第一批独立验收)。
 
 - [runtime.go](../../internal/compute/runtime/runtime.go) 与 [config.go](../../internal/compute/runtime/config.go) 定义内部接口、规格和环境变量。[Docker](../../internal/compute/runtime/docker_linux.go) 负责引擎、根目录与摘要镜像，[沙箱](../../internal/compute/runtime/sandbox_linux.go) 创建容器，[生命周期](../../internal/compute/runtime/lifecycle_linux.go) 核实归属，[流](../../internal/compute/runtime/stream_linux.go) 提供 Logs、Exec，[文件](../../internal/compute/runtime/files_linux.go) 暂存只读副本并流式读取单文件输出。[预算](../../internal/compute/runtime/budget_linux.go) 串行预留输入与模型额度，重启重算，清理成功后释放。
 - 实测 rootful Docker 29.1.3、Linux、ext4、4 KiB 页、cgroup v2、seccomp 与 AppArmor。受信 Python 镜像以 65532 运行，丢弃全部能力，禁提权、隔离网络。默认 1 核、1 GB、128 PID，部署上限默认 4 核、8 GB、512 PID，管理员可调，申请不得超限。只读根、工作区 64 MiB、临时与共享内存各 16 MiB、输出 64 MiB、日志两段各 1 MiB 轮转。详见[配置和限制](../../README.md#计算运行时)。

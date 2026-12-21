@@ -17,7 +17,11 @@ func (s *Local) OpenSeek(ctx context.Context, key string) (io.ReadSeekCloser, er
 	if err := s.check(ctx, key); err != nil {
 		return nil, err
 	}
-	return openRegular(s.objects, key)
+	f, err := openRegular(s.objects, key)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Available 返回临时区所在文件系统对普通用户可用的字节数。

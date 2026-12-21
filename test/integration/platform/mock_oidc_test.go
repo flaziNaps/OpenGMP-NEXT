@@ -20,6 +20,10 @@ import (
 
 // mockPortal 提供发现文档、授权跳转、一次性授权码和签名公钥。
 func mockPortal(t *testing.T) *httptest.Server {
+	return controlledPortal(t, nil)
+}
+
+func controlledPortal(t *testing.T, offline func() bool) *httptest.Server {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -36,6 +40,10 @@ func mockPortal(t *testing.T) *httptest.Server {
 	type authorization struct{ account, nonce, challenge, redirect string }
 	var codes sync.Map
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		if offline != nil && offline() {
+			http.Error(w, "unavailable", 503)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",

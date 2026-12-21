@@ -2,12 +2,14 @@ openapi: 3.0.3
 info:
   title: OpenGMP-Next Platform API
   version: 1.0.0
+  description: 仅 MANAGED 支持本地写入。本人旧 EXTERNAL 模型、版本及清单只读，保留原关联和文件保护。拒绝维护、删除、发布和新增外部引用（409 model_version_state_conflict）。项目可解除旧关系。
 security:
   - sessionCookie: []
 paths:
   /api/v1/auth/login:
     get:
       operationId: startLogin
+      description: 门户发现暂时失败不影响本地会话，登录及换码回调按需重试发现。并发发现或门户不可达返回 503 portal_unavailable。
       security: []
       responses:
         '302':
@@ -21,6 +23,8 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/Error'
+        '502': {$ref: '#/components/responses/Error'}
+        '504': {$ref: '#/components/responses/Error'}
   /api/v1/auth/callback:
     get:
       operationId: finishLogin
@@ -260,16 +264,35 @@ paths:
           $ref: '#/components/responses/ProjectInternalError'
         '503':
           $ref: '#/components/responses/ProjectUnavailable'
+  /api/v1/admin/files/{id}/recover:
+    post:
+      operationId: recoverFile
+      summary: 管理员重试一条待补偿的文件操作
+      description: 仅 admin。无请求体和查询参数。活跃上传、删除、恢复、不适用的状态、上传标记缺失、归属不明或须独占清理时返回 409 file_state_conflict。数据库等待到期或暂不可用返回 503 file_unavailable，结算未确认返回 503 file_confirmation_failed。操作按 File UUID 审计，不能指定物理位置。
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - $ref: '#/components/parameters/ProjectOrigin'
+        - $ref: '#/components/parameters/ProjectCSRFToken'
+      responses:
+        '204': {description: 已完成单项补偿。}
+        '400': {$ref: '#/components/responses/FileError'}
+        '401': {$ref: '#/components/responses/ProjectUnauthorized'}
+        '403': {$ref: '#/components/responses/FileError'}
+        '404': {$ref: '#/components/responses/FileError'}
+        '409': {$ref: '#/components/responses/FileError'}
+        '500': {$ref: '#/components/responses/FileError'}
+        '503': {$ref: '#/components/responses/FileError'}
   /api/v1/files:
     post:
       operationId: uploadFile
-      description: 仅当前用户。单文件流式上传，必须携带原始 filename。拒绝其他 part、Content-Transfer-Encoding 及未知或重复查询参数，额外开销最多 64 KiB。完整请求校验通过后才可确认 READY。补偿完成转 FAILED 并释放预留，遗留 UPLOADING 保留预留直至重启回滚完成。
+      description: 仅当前用户。单文件流式上传，必须携带原始 filename。拒绝其他 part、Content-Transfer-Encoding 及未知或重复查询参数，额外开销最多 64 KiB。完整请求校验通过后才可确认 READY。补偿完成转 FAILED 并释放预留，遗留 UPLOADING 保留预留直至补偿完成。冲突对象始终保留，清理未确认时禁止提前退还预留。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
         - name: X-File-Size
           in: header
-          description: 只允许一个非负十进制文件字节数上限，缺省预留单文件上限（默认 800000000）。可小于声明，按实际字节结算。
+          required: true
+          description: 客户端自动发送唯一的十进制文件实际字节数，允许 0。支持分块，不含 multipart 开销。缺失、重复、非法、整数溢出或短传返回 400。超过声明、配置上限或额外开销超限返回 413。
           schema: {type: integer, format: int64, minimum: 0}
         - name: name
           in: query
@@ -387,7 +410,7 @@ paths:
         '503': {$ref: '#/components/responses/FileError'}
     delete:
       operationId: deleteFile
-      description: 仅所有者可删除 READY 文件。存在数据集或模型版本关联时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
+      description: 仅所有者可删除 READY 文件。存在数据集、模型版本关联或活跃计算占用时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -553,7 +576,7 @@ paths:
     delete:
       operationId: deleteDataset
       summary: 软删除未被引用的数据集
-      description: 同时解除全部文件关联，保留文件。
+      description: 项目仍引用或计算仍占用时返回 409。成功时解除全部文件关联，保留文件。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -592,7 +615,7 @@ paths:
     post:
       operationId: addDatasetFiles
       summary: 批量添加已有文件
-      description: 已关联文件导致整批冲突。
+      description: 已关联文件导致整批冲突。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -615,7 +638,7 @@ paths:
     put:
       operationId: replaceDatasetFiles
       summary: 原子替换全部关联文件
-      description: 允许与原集合重叠，禁止空集合。
+      description: 允许与原集合重叠，禁止空集合。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -642,7 +665,7 @@ paths:
     delete:
       operationId: removeDatasetFile
       summary: 移除一个文件关联
-      description: 禁止移除最后一个文件。
+      description: 禁止移除最后一个文件。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -681,7 +704,7 @@ paths:
     post:
       operationId: attachProjectDataset
       summary: 为项目引用一个数据集
-      description: 重复引用返回 409。按项目内唯一文件编号计量，降额后允许零增量，仍检查引用数。
+      description: 首次与重复均返回 204，满额时重试已有引用仍成功，新增超限返回 409。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -708,7 +731,7 @@ paths:
     delete:
       operationId: detachProjectDataset
       summary: 解除项目数据集引用
-      description: 最后一个项目解除引用后可以调整文件组成。
+      description: 项目和目标均可见时重复解除仍返回 204，否则返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -727,7 +750,7 @@ paths:
     get:
       operationId: getProjectDataQuota
       summary: 查询项目逻辑容量
-      description: 按唯一文件编号累计实际字节。
+      description: 当前引用数据集中的本人 READY 文件按 File ID 去重统计，不含模型清单，不限制写入。
       responses:
         '200':
           description: 查询项目逻辑容量成功。
@@ -744,7 +767,7 @@ paths:
     post:
       operationId: createModel
       summary: 登记私有模型
-      description: 默认每用户 1000 个有效模型。同一用户的有效外部来源先判重再检查名额，重复登记保留原展示信息。
+      description: 默认每用户 1000 个有效模型。仅创建 MANAGED，拒绝 EXTERNAL 和外部专用字段。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -757,11 +780,6 @@ paths:
       responses:
         '201':
           description: 登记私有模型成功。
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Model'}
-        '200':
-          description: 本人已登记同一外部来源，返回已有模型。
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Model'}
@@ -831,12 +849,13 @@ paths:
         '401': {$ref: '#/components/responses/ProjectUnauthorized'}
         '403': {$ref: '#/components/responses/ProjectForbidden'}
         '404': {$ref: '#/components/responses/ModelNotFound'}
+        '409': {$ref: '#/components/responses/ModelConflict'}
         '500': {$ref: '#/components/responses/ProjectInternalError'}
         '503': {$ref: '#/components/responses/ProjectUnavailable'}
     delete:
       operationId: deleteModel
       summary: 软删除无项目引用的模型及全部版本
-      description: 任何有效版本被项目引用时返回 409。软删除全部有效版本并解除清单关联，保留原文件与外部实体。
+      description: 任何有效版本被项目引用或被计算占用时返回 409。软删除全部有效版本并解除清单关联，保留原文件与外部实体。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -944,7 +963,7 @@ paths:
     delete:
       operationId: deleteModelVersion
       summary: 软删除未被引用的版本并解除文件关联
-      description: 项目仍引用时返回 409。软删除解除清单关联，保留 File。
+      description: 项目仍引用或计算仍占用时返回 409。软删除解除清单关联，保留 File。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -964,7 +983,7 @@ paths:
     post:
       operationId: publishModelVersion
       summary: 校验资源并冻结草稿，保持私有
-      description: 无请求体。仅 DRAFT 可发布。MANAGED 至少一个文件，EXTERNAL 须有提供方和模型 ID，可无文件。复核路径与本人 READY 文件后转 PUBLISHED，冻结版本与清单。发布不表示可运行或通过科学验证。
+      description: 无请求体。仅 DRAFT 可发布。仅 MANAGED，至少一个文件。复核路径与本人 READY 文件后转 PUBLISHED，冻结版本与清单。发布不表示可运行或通过科学验证。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -1101,7 +1120,7 @@ paths:
     post:
       operationId: attachModelVersion
       summary: 幂等引用已发布版本
-      description: 限本人已发布版本，允许同一模型多个版本。默认每项目 100 个版本，重复引用即使满额仍返回 204。
+      description: 新增限本人已发布 MANAGED 版本，旧外部关系允许原样重试，允许同一模型多个版本。默认每项目 100 个版本，重复引用即使满额仍返回 204。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -1127,7 +1146,7 @@ paths:
     delete:
       operationId: detachModelVersion
       summary: 解除项目引用
-      description: 解除不存在的关联返回 404 model_version_not_found，解除成功保留版本。
+      description: 项目和目标均可见时重复解除仍返回 204，保留版本。项目或目标不可见返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -1153,6 +1172,7 @@ paths:
   /readyz:
     get:
       operationId: readiness
+      description: 仅检查本地依赖，门户暂断不影响就绪。
       security: []
       responses:
         '200':
@@ -1206,7 +1226,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     ModelNotFound:
-      description: model_not_found、model_version_not_found、file_not_found 或 project_not_found。包含不可见、已删除或关联不存在。
+      description: model_not_found、model_version_not_found、file_not_found 或 project_not_found。包含不可见、已删除或清单项不存在。
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1221,12 +1241,12 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     DataNotFound:
-      description: project_not_found、dataset_not_found 或 file_not_found。私有资源不可见、已删除或关联不存在。
+      description: project_not_found、dataset_not_found 或 file_not_found。私有资源不可见、已删除或数据集文件成员不存在。
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     DataConflict:
-      description: dataset_referenced、dataset_last_file、file_already_linked、dataset_already_linked、dataset_limit_exceeded、dataset_file_limit_exceeded、project_dataset_limit_exceeded 或 project_quota_exceeded。
+      description: dataset_referenced、dataset_last_file、file_already_linked、dataset_limit_exceeded、dataset_file_limit_exceeded、project_dataset_limit_exceeded。
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1237,8 +1257,8 @@ components:
           schema: {$ref: '#/components/schemas/File'}
     FileError:
       description: |
-        400 invalid_file_request，401 会话无效，403 账号或 CSRF 校验失败，404 file_not_found。
-        408 upload_timeout，409 file_quota_exceeded、file_deleting、file_referenced 或 file_state_conflict。
+        400 invalid_file_request，401 会话无效，403 账号、管理员角色或 CSRF 校验失败，404 file_not_found。
+        408 upload_timeout 仅适用于上传，409 file_quota_exceeded、file_deleting、file_referenced 或 file_state_conflict。
         413 file_too_large，429 upload_limit_reached，500 file_storage_error 或平台内部错误。
         503 file_unavailable、file_confirmation_failed 或平台依赖不可用，507 insufficient_disk_space。
         file_confirmation_failed 时提交可能已生效，请核对列表、详情和容量。
@@ -1526,10 +1546,9 @@ components:
         size_bytes: {type: integer, format: int64, minimum: 0}
     ProjectDataQuota:
       type: object
-      required: [used_bytes, quota_bytes]
+      required: [used_bytes]
       properties:
         used_bytes: {type: integer, format: int64, minimum: 0}
-        quota_bytes: {type: integer, format: int64, minimum: 1}
     DatasetPage:
       type: object
       required: [items, total, limit, offset]
@@ -1556,28 +1575,12 @@ components:
       type: object
       additionalProperties: false
       required: [type, name]
-      oneOf:
-        - properties:
-            type: {enum: [MANAGED]}
-          not:
-            anyOf:
-              - required: [provider]
-              - required: [external_model_id]
-              - required: [source_url]
-        - required: [provider, external_model_id]
-          properties:
-            type: {enum: [EXTERNAL]}
-            provider: {type: string, minLength: 1}
-            external_model_id: {type: string, minLength: 1}
       properties:
-        type: {type: string, enum: [MANAGED, EXTERNAL]}
+        type: {type: string, enum: [MANAGED]}
         name: {type: string, maxLength: 128, minLength: 1}
         description: {type: string, maxLength: 4096}
         category: {type: string, maxLength: 128}
         tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
-        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
-        provider: {type: string, maxLength: 128}
-        external_model_id: {type: string, maxLength: 512}
     UpdateModel:
       type: object
       additionalProperties: false
@@ -1587,7 +1590,6 @@ components:
         description: {type: string, maxLength: 4096}
         category: {type: string, maxLength: 128}
         tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
-        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
     Model:
       type: object
       additionalProperties: false
@@ -1599,7 +1601,7 @@ components:
         description: {type: string, maxLength: 4096}
         category: {type: string, maxLength: 128}
         tags: {type: array, maxItems: 32, items: {type: string, minLength: 1, maxLength: 64}}
-        source_url: {type: string, maxLength: 2048, description: 仅 EXTERNAL 可写。空串或无用户信息的 HTTP(S) 链接。}
+        source_url: {type: string, maxLength: 2048, description: 旧外部登记只读。空串或无用户信息的 HTTP(S) 链接。}
         provider: {type: string, maxLength: 128}
         external_model_id: {type: string, maxLength: 512}
         created_at: {type: string, format: date-time}
@@ -1611,7 +1613,6 @@ components:
       properties:
         label: {type: string, maxLength: 64, minLength: 1}
         description: {type: string, maxLength: 4096}
-        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
     UpdateModelVersion:
       type: object
       additionalProperties: false
@@ -1619,7 +1620,6 @@ components:
       properties:
         label: {type: string, maxLength: 64, minLength: 1}
         description: {type: string, maxLength: 4096}
-        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
     ModelVersion:
       type: object
       additionalProperties: false
@@ -1629,7 +1629,7 @@ components:
         model_id: {type: string, format: uuid}
         label: {type: string, maxLength: 64, minLength: 1}
         description: {type: string, maxLength: 4096}
-        external_version_id: {type: string, maxLength: 512, description: 仅 EXTERNAL 可写。空串表示外部版本未锁定，无法保证完全可复现。}
+        external_version_id: {type: string, maxLength: 512, description: 旧外部登记只读。空串表示外部版本未锁定，无法保证完全可复现。}
         status: {type: string, enum: [DRAFT, PUBLISHED]}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}

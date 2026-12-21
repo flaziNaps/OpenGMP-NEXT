@@ -19,12 +19,30 @@ import (
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/storage"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/user"
 )
 
 // Serve 接管监听器，恢复文件后开始处理请求。上下文取消时停止上传并等待在途请求退出。
+// client 为空时执行发现，门户暂时不可达时保留本地服务。
 // 返回后调用方可以安全关闭共享数据库和会话连接。
 func Serve(ctx context.Context, listener net.Listener, cfg config.Config, limits config.File, client *auth.Client, pool *pgxpool.Pool, rdb *redis.Client, logger *slog.Logger) error {
 	defer listener.Close()
+	check, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ready := localReady(check, pool, rdb)
+	cancel()
+	if !ready {
+		return errors.New("platform dependencies not ready")
+	}
+	if client == nil {
+		var err error
+		client, err = auth.StartupClient(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		if client == nil {
+			logger.Warn("门户暂不可达，登录时重试发现")
+		}
+	}
 	objects, err := storage.NewLocal(limits.Root)
 	if err != nil {
 		return errors.New("storage initialization failed")
@@ -39,14 +57,15 @@ func Serve(ctx context.Context, listener net.Listener, cfg config.Config, limits
 		return errors.New("file initialization failed: check migrations, storage binding and usage")
 	}
 	if _, enabled := os.LookupEnv("ACCESS_SECRET_FILE"); enabled {
-		stop, e := (access.Service{Pool: pool, Objects: objects}).Listen(ctx, logger)
+		stop, e := (access.Service{Pool: pool, Files: files}).Listen(ctx, logger)
 		if e != nil {
 			return e
 		}
 		defer stop()
 	}
-	router := auth.Router(cfg, client, pool, rdb, logger)
+	router := Router(cfg, client, pool, rdb, logger)
 	files.Register(router.Group("/api/v1/files"), auth.CurrentUserID)
+	files.RegisterRecovery(router.Group("/api/v1/admin/files", auth.RequireRole(user.RoleAdmin)), auth.CurrentUserID)
 	// 强制断开网络后仍须等在途补偿结束，才能交还根目录独占权。
 	var gate sync.RWMutex
 	stopped := false

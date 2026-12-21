@@ -150,7 +150,7 @@ func checkDir(fd int) error {
 	return nil
 }
 
-// 在临时区验证文件同步、描述符重开和禁止覆盖的重命名，探测不会创建正式对象。
+// 在临时区验证上传凭据、文件同步、描述符重开和禁止覆盖的重命名，探测不会创建正式对象。
 func (s *Local) probe() (err error) {
 	name := "put-" + uuid.NewV4().String()
 	fd, err := openChild(s.tmp, name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0600)
@@ -158,6 +158,10 @@ func (s *Local) probe() (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.removeTemp(name)) }()
+	if err = unix.Fsetxattr(fd, uploadAttr, []byte(name), unix.XATTR_CREATE); err != nil {
+		return errors.Join(err, unix.Close(fd))
+	}
+	expected := name
 	if err = errors.Join(unix.Fsync(fd), unix.Close(fd)); err != nil {
 		return err
 	}
@@ -170,12 +174,21 @@ func (s *Local) probe() (err error) {
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	buf := make([]byte, len(expected))
+	n, err := unix.Fgetxattr(int(f.Fd()), uploadAttr, buf)
+	if err == nil && string(buf[:n]) != expected {
+		err = ErrUnsafe
+	}
+	return errors.Join(err, f.Close())
 }
 
 func (s *Local) removeTemp(name string) error {
 	if err := unix.Unlinkat(s.tmp, name, 0); err != nil {
 		return fmt.Errorf("%w: %w", ErrCleanup, err)
+	}
+	// 发布失败后的清理也须持久化，才能允许立即退还预留。
+	if err := unix.Fsync(s.tmp); err != nil {
+		return errors.Join(ErrCleanup, err)
 	}
 	return nil
 }
