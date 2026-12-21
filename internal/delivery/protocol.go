@@ -2,15 +2,11 @@
 package delivery
 
 import (
-	"crypto/sha256"
-	"encoding/base32"
 	"errors"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // Ticket 只交给可信调用方，不写入日志。
@@ -19,7 +15,7 @@ type Ticket struct {
 	Token string `json:"token"`
 }
 
-// Entry 表示一个实际副本，路径首段区分挂载点。
+// Entry 表示一个实际副本，路径相对统一输入目录。
 type Entry struct {
 	File string `json:"file_id"`
 	Path string `json:"path"`
@@ -27,58 +23,21 @@ type Entry struct {
 	SHA  string `json:"sha256"`
 }
 
-// Request 通过请求体传递关联信息，恢复凭证单独放入请求头。
+// Request 在请求体中传递授权编号，只有文件请求指定文件编号。
 type Request struct {
-	ID        string `json:"id"`
-	Key       string `json:"key,omitempty"`
-	Container string `json:"container,omitempty"`
-	File      string `json:"file_id,omitempty"`
+	ID   string `json:"id"`
+	File string `json:"file_id,omitempty"`
 }
 
-// Reply 只在清单操作中包含文件信息。
+// Reply 表示冻结清单。
 type Reply struct {
-	State     string  `json:"state"`
-	Container string  `json:"container,omitempty"`
-	Entries   []Entry `json:"entries,omitempty"`
+	Entries []Entry `json:"entries"`
 }
 
 var uuid = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 // UUID 限定协议中的规范小写标识。
 func UUID(s string) bool { return uuid.MatchString(s) }
-
-// Paths 在落盘前同时检测目录前缀冲突和重复目标。
-type Paths struct{ files, dirs map[string]bool }
-
-// Add 返回新增目录数。路径相对挂载根，失败后应丢弃整个集合。
-func (p *Paths) Add(path string) (int, bool) {
-	if p.files == nil {
-		p.files = map[string]bool{}
-		p.dirs = map[string]bool{}
-	}
-	if len(path) > 1152 || !utf8.ValidString(path) || strings.ContainsAny(path, "\\:") || strings.IndexFunc(path, unicode.IsControl) >= 0 || p.files[path] || p.dirs[path] {
-		return 0, false
-	}
-	parts := strings.Split(path, "/")
-	if len(parts) > 18 {
-		return 0, false
-	}
-	n := len(p.dirs)
-	for i, s := range parts {
-		if s == "" || s == "." || s == ".." || len(s) > 255 {
-			return 0, false
-		}
-		if i > 0 {
-			prefix := strings.Join(parts[:i], "/")
-			if p.files[prefix] {
-				return 0, false
-			}
-			p.dirs[prefix] = true
-		}
-	}
-	p.files[path] = true
-	return len(p.dirs) - n, len(p.dirs) <= 4096
-}
 
 // Config 从独立密钥文件加载同节点端口，禁止配置代理目标。
 func Config() (string, string, error) {
@@ -100,8 +59,7 @@ func Config() (string, string, error) {
 	return "127.0.0.1:" + strconv.Itoa(n), secret, nil
 }
 
-// Recovery 派生只能用于终止核对的单向凭证，不能从中恢复读取令牌。
-func (t Ticket) Recovery() string {
-	sum := sha256.Sum256([]byte("access-recovery-v1/" + t.Token))
-	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:])
-}
+var sha = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// ValidSHA 检查冻结摘要是否为小写十六进制 SHA-256。
+func ValidSHA(s string) bool { return sha.MatchString(s) }

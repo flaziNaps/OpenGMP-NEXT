@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	rt "github.com/flaziNaps/OpenGMP-NEXT/internal/compute/runtime"
-	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/inputpath"
 )
 
 func TestSourceBounds(t *testing.T) {
@@ -43,11 +43,11 @@ func TestSourceBounds(t *testing.T) {
 
 func TestDeliveryPaths(t *testing.T) {
 	for _, p := range []string{"", "/bad", "..", "x/../a", "a/.", "x//y", "x\\y", "a\x00b", strings.Repeat("a/", 18) + "b", strings.Repeat("x", 256)} {
-		if _, ok := new(delivery.Paths).Add(p); ok {
+		if _, ok := new(inputpath.Paths).Add(p); ok {
 			t.Fatal(p)
 		}
 	}
-	var paths delivery.Paths
+	var paths inputpath.Paths
 	for _, p := range []string{"a/b", "c", "数据/河流.shp", "数据/河流.shx"} {
 		if _, ok := paths.Add(p); !ok {
 			t.Fatal(p)

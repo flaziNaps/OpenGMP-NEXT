@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -59,23 +60,25 @@ func TestAccessAuthorization(t *testing.T) {
 	checkFile(t, e)
 	second, e := s.Issue(ctx, f.owner, access.Selection{Files: []string{a}})
 	checkFile(t, e)
-	f.api(t, "DELETE", path, "", 409)
-	f.api(t, "DELETE", m, "", 409)
-	f.api(t, "PUT", datasets+"/"+d+"/files", fileIDs(b), 409)
-	f.api(t, "DELETE", datasets+"/"+d, "", 409)
+	f.api(t, "DELETE", path, "", 204)
+	f.api(t, "DELETE", m, "", 204)
+	f.api(t, "PUT", datasets+"/"+d+"/files", fileIDs(b), 204)
+	fresh, e := s.Issue(ctx, f.owner, access.Selection{Datasets: []string{d}})
+	checkFile(t, e)
+	f.assertDB(t, "SELECT count(*)=1 AND bool_and(file_id=$2::text::uuid) FROM access_entries WHERE access_id=$1::text::uuid", fresh.ID, b)
 	f.api(t, "PATCH", "/files/"+a, `{"name":"rename"}`, 200)
 	p := f.projectPath(t, "gee")
 	f.api(t, "POST", p+datasets, ref(d), 204)
 	f.api(t, "DELETE", p, "", 204)
-	secret, recovery := rand.Text()+rand.Text(), ticket.Recovery()
+	secret := rand.Text() + rand.Text()
 	h := s.Handler(secret)
-	q := delivery.Request{ID: ticket.ID, Key: strings.ToLower(rand.Text())}
-	call := func(op, key, token, proof string, want int) string {
+	q := delivery.Request{ID: ticket.ID}
+	call := func(op, key, token string, want int) string {
 		body, _ := json.Marshal(q)
 		r := httptest.NewRequest("POST", "/internal/access/"+op, bytes.NewReader(body))
 		r.Header.Set("X-Service-Key", key)
 		r.Header.Set("X-Access-Token", token)
-		r.Header.Set("X-Recovery", proof)
+
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != want {
@@ -83,52 +86,46 @@ func TestAccessAuthorization(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	call("issue", secret, "", "", 404)
-	call("manifest", "", ticket.Token, "", 403)
-	call("manifest", secret, second.Token, "", 403)
-	body := call("manifest", secret, ticket.Token, "", 200)
+	for _, op := range []string{"issue", "claim", "grant", "status", "release", "abandon"} {
+		call(op, secret, ticket.Token, 404)
+	}
+	call("manifest", secret, "", 403)
+	q = delivery.Request{ID: fresh.ID, File: b}
+	if call("file", secret, fresh.Token, 200) != "4" {
+		t.Fatal("replacement bytes")
+	}
+	checkFile(t, s.Revoke(ctx, f.owner, fresh.ID))
+	q = delivery.Request{ID: ticket.ID}
+	call("manifest", "", ticket.Token, 403)
+	call("manifest", secret, second.Token, 403)
+	body := call("manifest", secret, ticket.Token, 200)
 	if strings.Contains(body, "rename") || strings.Contains(body, "storage") || strings.Count(body, a) < 3 {
 		t.Fatal("manifest drift")
 	}
 	q.File = b
-	call("file", secret, ticket.Token, "", 403)
+	call("file", secret, ticket.Token, 403)
 	q.File = a
-	if call("file", secret, ticket.Token, "", 200) != "3" {
+	if call("file", secret, ticket.Token, 200) != "3" {
 		t.Fatal("content")
 	}
 	q.File = ""
-	call("claim", secret, ticket.Token, recovery, 200)
-	key := q.Key
-	q.Key = strings.ToLower(rand.Text())
-	call("claim", secret, ticket.Token, recovery, 403)
-	q.Key = key
-	q.Container = strings.Repeat("a", 64)
-	call("grant", secret, second.Token, recovery, 403)
-	call("grant", secret, ticket.Token, recovery, 200)
-	call("grant", secret, ticket.Token, recovery, 200)
-	q.Container = strings.Repeat("b", 64)
-	call("grant", secret, ticket.Token, recovery, 403)
-	call("release", secret, "", recovery, 403)
-	q.Container = strings.Repeat("a", 64)
-	checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
-	call("manifest", secret, ticket.Token, "", 403)
-	call("status", secret, "", "", 403)
-	call("status", secret, "", recovery, 200)
-	f.api(t, "DELETE", path, "", 409)
-	call("release", secret, "", recovery, 200)
-	call("release", secret, "", recovery, 200)
-	call("grant", secret, ticket.Token, recovery, 403)
-	f.api(t, "DELETE", path, "", 204)
-	f.api(t, "PUT", datasets+"/"+d+"/files", fileIDs(b), 204)
+	call("finish", secret, "", 403)
+	call("finish", secret, second.Token, 403)
+	call("finish", secret, ticket.Token, 204)
+	call("finish", secret, ticket.Token, 204)
+	call("manifest", secret, ticket.Token, 403)
+	if e = s.Revoke(ctx, other, ticket.ID); e == nil {
+		t.Fatal("foreign revoke")
+	}
 	f.api(t, "DELETE", datasets+"/"+d, "", 204)
 	f.api(t, "DELETE", datasets+"/"+conflict, "", 204)
 	f.api(t, "DELETE", "/files/"+a, "", 409)
 	_, e = f.db.Exec(ctx, "UPDATE data_access SET expires_at=now() WHERE id=$1::text::uuid", second.ID)
 	checkFile(t, e)
 	q.ID = second.ID
-	call("manifest", secret, second.Token, "", 403)
-	checkFile(t, s.Sweep(ctx))
+	call("manifest", secret, second.Token, 403)
 	f.api(t, "DELETE", "/files/"+a, "", 204)
+	checkFile(t, s.Sweep(ctx))
 }
 
 const trusted = "docker.io/library/python@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d"
@@ -137,6 +134,7 @@ type transfer struct {
 	Ticket  delivery.Ticket
 	Version string
 	Reject  bool
+	Timeout bool
 }
 
 func transferChild(t *testing.T) {
@@ -145,7 +143,18 @@ func transferChild(t *testing.T) {
 	m, e := compute.Open(t.Context())
 	checkFile(t, e)
 	defer m.Close()
-	key, e := m.Run(t.Context(), in.Ticket, rt.Spec{Image: trusted, Argv: []string{"python3", "/models/" + in.Version + "/src/main.py"}, Output: "answer"})
+	var start, end runtime.MemStats
+	runtime.ReadMemStats(&start)
+	key, e := m.Run(t.Context(), in.Ticket, rt.Spec{Image: trusted, Argv: []string{"python3", "/inputs/models/" + in.Version + "/src/main.py"}, Output: "answer"})
+	runtime.ReadMemStats(&end)
+	fmt.Println("computeAlloc", end.TotalAlloc-start.TotalAlloc)
+	if in.Timeout {
+		if !errors.Is(e, context.DeadlineExceeded) || key == "" {
+			t.Fatal(e)
+		}
+		checkFile(t, m.Local.Cleanup(key))
+		return
+	}
 	if in.Reject {
 		if e == nil {
 			t.Fatal("unexpected execution")
@@ -154,12 +163,12 @@ func transferChild(t *testing.T) {
 			if _, e := os.Lstat(filepath.Join(os.Getenv("COMPUTE_ROOT"), key, "started")); !os.IsNotExist(e) {
 				t.Fatal("unauthorized start")
 			}
-			checkFile(t, m.Cleanup(key))
+			checkFile(t, m.Local.Cleanup(key))
 		}
 		return
 	}
 	checkFile(t, e)
-	f, e := m.OpenResult(key, "answer")
+	f, e := m.Local.OpenResult(key, "answer")
 	checkFile(t, e)
 	b, e := io.ReadAll(f)
 	checkFile(t, e)
@@ -167,8 +176,19 @@ func transferChild(t *testing.T) {
 	if string(b) != "25" {
 		t.Fatal("wrong result")
 	}
-	checkFile(t, m.Cleanup(key))
-	if _, e = m.OpenResult(key, "answer"); e == nil {
+	probe := rt.Spec{Image: trusted, Argv: []string{"true"}, Output: "probe", Inputs: map[string]rt.Source{"empty": rt.Bytes(nil)}}
+	if os.Getenv("COMPUTE_STAGE_TOTAL_FILES") == "12" {
+		if _, e := m.Local.Prepare(t.Context(), probe); !errors.Is(e, rt.ErrBudget) {
+			t.Fatal("Remove refunded inputs", e)
+		}
+	}
+	checkFile(t, m.Local.Cleanup(key))
+	if os.Getenv("COMPUTE_STAGE_TOTAL_FILES") == "12" {
+		p, e := m.Local.Prepare(t.Context(), probe)
+		checkFile(t, e)
+		checkFile(t, m.Local.Cleanup(p.Key()))
+	}
+	if _, e = m.Local.OpenResult(key, "answer"); e == nil {
 		t.Fatal("cleanup failed")
 	}
 }
@@ -182,12 +202,7 @@ func TestAccessProcess(t *testing.T) {
 	if os.Getenv("TEST_COMPUTE") != "1" {
 		t.Skip("set TEST_COMPUTE=1")
 	}
-	binary := filepath.Join(t.TempDir(), "compute")
-	build := exec.Command("go", "build", "-o", binary, "../../../cmd/compute")
-	if b, e := build.CombinedOutput(); e != nil {
-		t.Fatalf("build: %s", b)
-	}
-	cases := []string{"normal", "corrupt", "deny", "lost-grant", "file", "create", "grant", "release", "running"}
+	cases := []string{"normal", "empty", "short", "long", "duplicate", "missing-size", "partial", "no-space", "offline-finish", "corrupt", "deny", "lost-finish", "file", "create", "finish", "running", "revoke-last", "timeout"}
 	if os.Getenv("TEST_FILE_LARGE") != "" {
 		cases = append(cases, "large-16777216", "large-268435456")
 	}
@@ -200,8 +215,11 @@ func TestAccessProcess(t *testing.T) {
 			m := f.model(t, managedBody)
 			v := f.version(t, m, "1")
 			p := m + "/versions/" + v
-			code := fmt.Sprintf("x=int(open('/inputs/files/%s/a.dat').read());y=int(open('/inputs/datasets/%s/a.dat').read());z=int(open('/models/%s/config/n').read());open('/outputs/answer','w').write(str(x*y+z))", a, d, v)
-			if fault == "running" {
+			code := fmt.Sprintf("x=int(open('/inputs/files/%s/a.dat').read());y=int(open('/inputs/datasets/%s/a.dat').read());z=int(open('/inputs/models/%s/config/n').read());open('/outputs/answer','w').write(str(x*y+z))", a, d, v)
+			if fault == "normal" {
+				code = "import time\np='/outputs/answer'\nopen(p,'w').write('ready')\nwhile open(p).read()!='go': time.sleep(.02)\n" + code
+			}
+			if fault == "running" || fault == "timeout" {
 				code += ";import time;time.sleep(120)"
 			}
 			for name, id := range map[string]string{"src/main.py": f.upload(t, code), "config/n": f.upload(t, "16")} {
@@ -210,6 +228,9 @@ func TestAccessProcess(t *testing.T) {
 			f.api(t, "POST", p+"/publish", "", 200)
 			s := access.Service{Pool: f.db, Files: f.service}
 			files := []string{a}
+			if fault == "empty" {
+				files = append(files, f.upload(t, ""))
+			}
 			if size != 0 {
 				files = append(files, largeUpload(t, f, size))
 			}
@@ -220,7 +241,8 @@ func TestAccessProcess(t *testing.T) {
 			checkFile(t, os.WriteFile(keyfile, []byte(secret), 0600))
 			root := t.TempDir()
 			checkFile(t, os.Chmod(root, 0700))
-			var hit atomic.Bool
+			var reads, finishes atomic.Int32
+			resume := make(chan struct{})
 			reached := make(chan struct{}, 1)
 			socket := "/var/run/docker.sock"
 			if fault == "create" {
@@ -229,31 +251,75 @@ func TestAccessProcess(t *testing.T) {
 			h := s.Handler(secret)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				op := filepath.Base(r.URL.Path)
-				if fault == "corrupt" && op == "file" {
+				if op == "manifest" && (fault == "duplicate" || fault == "missing-size") {
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, r)
+					var reply delivery.Reply
+					if json.Unmarshal(rec.Body.Bytes(), &reply) != nil || len(reply.Entries) != 4 {
+						t.Error("manifest")
+						return
+					}
+					if fault == "duplicate" {
+						reply.Entries = append(reply.Entries, reply.Entries[0])
+						json.NewEncoder(w).Encode(reply)
+					} else {
+						w.Write(bytes.Replace(rec.Body.Bytes(), []byte(`"size":1,`), nil, 1))
+					}
+					return
+				}
+				if op == "file" && (fault == "duplicate" || fault == "missing-size" || fault == "no-space") {
+					t.Error("read before admission")
+				}
+				if op == "finish" && fault == "offline-finish" {
+					finishes.Add(1)
+					w.WriteHeader(503)
+					return
+				}
+				if op == "file" && fault == "partial" && reads.Add(1) == 2 {
+					if e := s.Revoke(r.Context(), f.owner, ticket.ID); e != nil {
+						t.Error(e)
+					}
+				}
+				if (fault == "short" || fault == "long" || fault == "corrupt") && op == "file" {
 					rec := httptest.NewRecorder()
 					h.ServeHTTP(rec, r)
 					data := rec.Body.Bytes()
-					if len(data) > 0 {
+					if fault == "short" {
+						data = data[:len(data)-1]
+					} else if fault == "long" {
+						data = append(data, 0)
+					} else if len(data) > 0 {
 						data[0] ^= 1
 					}
 					w.Write(data)
 					return
 				}
-				if fault == "deny" && op == "grant" {
+				if fault == "deny" && op == "file" {
 					w.WriteHeader(403)
 					return
 				}
-				if op == "grant" && (fault == "lost-grant" || fault == "grant") {
+				if op == "finish" && fault == "lost-finish" && finishes.Add(1) == 1 {
 					rec := httptest.NewRecorder()
 					h.ServeHTTP(rec, r)
-					if rec.Code != 200 {
-						w.WriteHeader(403)
+					if rec.Code != 204 {
+						t.Error("close not committed")
+					}
+					panic(http.ErrAbortHandler)
+				}
+				if op == "file" && (fault == "normal" || fault == "revoke-last") && reads.Add(1) == 4 {
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, r)
+					reached <- struct{}{}
+					select {
+					case <-resume:
+					case <-r.Context().Done():
 						return
 					}
-					if fault == "lost-grant" {
-						panic(http.ErrAbortHandler)
-					}
-				} else if op != fault || fault == "release" && hit.Swap(true) {
+					w.WriteHeader(rec.Code)
+					w.Write(rec.Body.Bytes())
+					return
+				}
+				if op != fault {
 					h.ServeHTTP(w, r)
 					return
 				}
@@ -270,14 +336,66 @@ func TestAccessProcess(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAccessProcess$")
 			cmd.Env = []string{"ACCESS_CHILD=1", "COMPUTE_SOCKET=" + socket, "ACCESS_PORT=" + os.Getenv("ACCESS_PORT"), "ACCESS_SECRET_FILE=" + keyfile, "COMPUTE_ROOT=" + root, "COMPUTE_TRUSTED=" + trusted, "PATH=" + os.Getenv("PATH")}
-			reject := fault == "corrupt" || fault == "deny"
-			b, _ := json.Marshal(transfer{ticket, v, reject})
+			if fault == "normal" {
+				cmd.Env = append(cmd.Env, "COMPUTE_STAGE_TOTAL_FILES=12")
+			}
+			reject := false
+			switch fault {
+			case "short", "long", "corrupt", "deny", "partial", "duplicate", "missing-size", "no-space":
+				reject = true
+			}
+			if fault == "no-space" {
+				cmd.Env = append(cmd.Env, "COMPUTE_STAGE_FREE_BYTES=9223372036854775807")
+			}
+			if fault == "timeout" {
+				cmd.Env = append(cmd.Env, "COMPUTE_TIMEOUT=2s")
+			}
+			b, _ := json.Marshal(transfer{ticket, v, reject, fault == "timeout"})
 			cmd.Stdin = bytes.NewReader(b)
 			var logs bytes.Buffer
 			cmd.Stdout = &logs
 			cmd.Stderr = &logs
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 			checkFile(t, cmd.Start())
-			if reject || size > 0 || fault == "normal" || fault == "lost-grant" {
+			if fault == "normal" || fault == "revoke-last" {
+				select {
+				case <-reached:
+				case <-ctx.Done():
+					t.Fatal("last file not reached")
+				}
+				f.api(t, "DELETE", datasets+"/"+d, "", 204)
+				f.api(t, "DELETE", "/files/"+a, "", 409)
+				if fault == "revoke-last" {
+					checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
+				}
+				close(resume)
+				if fault == "normal" {
+					var answer string
+					waitUntil(t, ctx, func() bool {
+						paths, _ := filepath.Glob(root + "/*/outputs/answer")
+						if len(paths) != 1 {
+							return false
+						}
+						answer = paths[0]
+						b, _ := os.ReadFile(answer)
+						return string(b) == "ready"
+					})
+					f.assertDB(t, "SELECT closed_at IS NOT NULL FROM data_access")
+					req := httptest.NewRequest("POST", "/internal/access/file", strings.NewReader(fmt.Sprintf(`{"id":"%s","file_id":"%s"}`, ticket.ID, a)))
+					req.Header.Set("X-Service-Key", secret)
+					req.Header.Set("X-Access-Token", ticket.Token)
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, req)
+					if w.Code != 403 {
+						t.Fatal("new read after close")
+					}
+					f.api(t, "DELETE", "/files/"+a, "", 204)
+					checkFile(t, os.WriteFile(answer, []byte("go"), 0600))
+				}
+			}
+
+			if reject || size > 0 || fault == "empty" || fault == "offline-finish" || fault == "normal" || fault == "lost-finish" || fault == "revoke-last" || fault == "timeout" {
 				stop := measureRSS(t, size, cmd.Process.Pid)
 				if e = cmd.Wait(); e != nil {
 					if strings.Contains(logs.String(), ticket.Token) || strings.Contains(logs.String(), secret) {
@@ -286,6 +404,25 @@ func TestAccessProcess(t *testing.T) {
 					t.Fatalf("child %v %s", e, logs.String())
 				}
 				stop()
+				if reject {
+					if paths, _ := filepath.Glob(root + "/[a-z2-7]*"); len(paths) != 0 {
+						t.Fatal("failed input retained")
+					}
+				}
+				if fault == "offline-finish" {
+					if finishes.Load() != 3 || !strings.Contains(logs.String(), "交付关闭未确认") {
+						t.Fatal("missing retry evidence")
+					}
+					f.assertDB(t, "SELECT closed_at IS NULL FROM data_access")
+					f.exec(t, "UPDATE data_access SET expires_at=clock_timestamp()")
+				}
+				if fault == "lost-finish" && finishes.Load() != 2 {
+					t.Fatal("finish retry count")
+				}
+				if size > 0 {
+					runtime.ReadMemStats(&after)
+					t.Log("platformAlloc", after.TotalAlloc-before.TotalAlloc, logs.String())
+				}
 			} else {
 				if fault == "running" {
 					waitUntil(t, ctx, func() bool {
@@ -296,17 +433,22 @@ func TestAccessProcess(t *testing.T) {
 						b, _ := os.ReadFile(files[0])
 						return string(b) == "25"
 					})
-					var id string
-					checkFile(t, f.db.QueryRow(ctx, "SELECT container_id FROM data_access WHERE id=$1::text::uuid", ticket.ID).Scan(&id))
+					ids, _ := filepath.Glob(root + "/*/ready")
+					if len(ids) != 1 {
+						t.Fatal("no identity")
+					}
+					data, e := os.ReadFile(ids[0])
+					checkFile(t, e)
+					id := string(data)
 					inspect, e := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", id).Output()
 					checkFile(t, e)
-					secrets := []string{secret, ticket.Token, ticket.Recovery()}
+					secrets := []string{secret, ticket.Token}
 					for _, value := range secrets {
 						if bytes.Contains(inspect, []byte(value)) {
 							t.Error("container secret leak")
 						}
 					}
-					for _, group := range []string{"inputs", "models", "outputs"} {
+					for _, group := range []string{"inputs", "outputs"} {
 						dirs, _ := filepath.Glob(root + "/*/" + group)
 						if len(dirs) != 1 {
 							t.Error("missing mount")
@@ -334,17 +476,31 @@ func TestAccessProcess(t *testing.T) {
 				}
 				checkFile(t, cmd.Process.Kill())
 				_ = cmd.Wait()
-				f.assertDB(t, "SELECT EXISTS(SELECT FROM occupied_assets)")
-				checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
-				for range 2 {
-					service := exec.CommandContext(ctx, binary)
-					checkFile(t, service.Start())
-					waitUntil(t, ctx, func() bool { files, _ := os.ReadDir(root + "/.access"); return len(files) == 0 })
-					time.Sleep(100 * time.Millisecond)
-					checkFile(t, service.Process.Signal(os.Interrupt))
-					checkFile(t, service.Wait())
+				if fault == "file" || fault == "finish" {
+					f.assertDB(t, "SELECT closed_at IS NULL FROM data_access")
+					f.exec(t, "UPDATE data_access SET expires_at=clock_timestamp()")
+				} else {
+					f.assertDB(t, "SELECT closed_at IS NOT NULL FROM data_access")
 				}
-				if fault == "release" || fault == "running" {
+				keys, _ := filepath.Glob(root + "/[a-z2-7]*")
+				if len(keys) != 1 {
+					t.Fatal(keys)
+				}
+				k := filepath.Base(keys[0])
+				for range 2 {
+					runner, e := compute.Open(ctx)
+					checkFile(t, e)
+					if fault == "file" || fault == "finish" {
+						checkFile(t, runner.Local.Cleanup(k))
+					} else {
+						if fault == "create" && runner.Local.Start(ctx, k) == nil {
+							t.Fatal("uncertain candidate started")
+						}
+						checkFile(t, compute.Retire(ctx, runner.Local, k))
+					}
+					checkFile(t, runner.Close())
+				}
+				if fault == "running" {
 					files, _ := filepath.Glob(root + "/*/outputs/answer")
 					if len(files) != 1 {
 						t.Fatal("result missing")
@@ -356,12 +512,17 @@ func TestAccessProcess(t *testing.T) {
 					}
 				}
 			}
-			if strings.Contains(logs.String(), ticket.Recovery()) || strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), ticket.Token) {
+			if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), ticket.Token) {
 				t.Fatal("secret leaked")
 			}
-			f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM occupied_assets)")
-			f.api(t, "DELETE", "/files/"+a, "", 409)
-			f.api(t, "DELETE", datasets+"/"+d, "", 204)
+			f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access WHERE closed_at IS NULL AND expires_at>clock_timestamp())")
+			if fault == "normal" {
+				return
+			}
+			if fault != "revoke-last" {
+				f.api(t, "DELETE", "/files/"+a, "", 409)
+				f.api(t, "DELETE", datasets+"/"+d, "", 204)
+			}
 			f.api(t, "DELETE", "/files/"+a, "", 204)
 		})
 	}
@@ -440,6 +601,9 @@ func measureRSS(t *testing.T, size int64, pid int) func() {
 		var peak [2]int64
 		for {
 			for i, p := range []int{os.Getpid(), pid} {
+				if p == 0 {
+					continue
+				}
 				b, e := os.ReadFile(fmt.Sprintf("/proc/%d/statm", p))
 				if e != nil {
 					continue
@@ -459,22 +623,35 @@ func measureRSS(t *testing.T, size int64, pid int) func() {
 			}
 		}
 	}()
-	return func() { close(done); p := <-result; t.Logf("bytes=%d platformRSS=%d computeRSS=%d", size, p[0], p[1]) }
+	return func() {
+		close(done)
+		p := <-result
+		if pid == 0 {
+			t.Logf("bytes=%d platformRSS=%d", size, p[0])
+			return
+		}
+		t.Logf("bytes=%d platformRSS=%d computeRSS=%d", size, p[0], p[1])
+	}
 }
 
 // TestAccessWriteRace 验证签发与资产修改互斥，项目引用不冻结组成。
 func TestAccessWriteRace(t *testing.T) {
-	for _, kind := range []string{"file", "dataset", "version", "model"} {
+	for _, kind := range []string{"file", "dataset", "dataset-delete", "version", "model"} {
 		t.Run(kind, func(t *testing.T) {
 			f := filesApp(t, nil)
 			s := access.Service{Pool: f.db, Files: f.service}
 			a, b := f.upload(t, "a"), f.upload(t, "b")
+			var old, newIDs []string
 			method, path, body := "DELETE", "/files/"+a, ""
 			q := access.Selection{Files: []string{a}}
 			switch kind {
+			case "dataset-delete":
+				d := f.dataset(t, a)
+				q = access.Selection{Datasets: []string{d}}
+				path = datasets + "/" + d
 			case "dataset":
 				c := meta(t, f.post(t, "c", "c", "", "", 201)).ID
-				old, newIDs := []string{a, c}, []string{b, meta(t, f.post(t, "d", "d", "", "", 201)).ID}
+				old, newIDs = []string{a, c}, []string{b, meta(t, f.post(t, "d", "d", "", "", 201)).ID}
 				d := f.dataset(t, old...)
 				f.api(t, "POST", f.projectPath(t, "gee")+datasets, ref(d), 204)
 				q = access.Selection{Datasets: []string{d}}
@@ -499,12 +676,14 @@ func TestAccessWriteRace(t *testing.T) {
 			issue := <-done
 			switch r.status {
 			case 409:
+				if kind != "file" {
+					t.Fatal("asset blocked")
+				}
 				checkFile(t, issue)
 			case 204:
 				if kind == "dataset" {
 					checkFile(t, issue)
-
-				} else if issue == nil {
+				} else if kind == "file" && issue == nil {
 					t.Fatal("deleted asset authorized")
 				}
 			default:
@@ -512,81 +691,60 @@ func TestAccessWriteRace(t *testing.T) {
 			}
 			if kind == "dataset" {
 				f.assertDB(t, `SELECT count(*)=2 AND count(DISTINCT file_id)=2 AND
- bool_and(file_id IN (SELECT file_id FROM dataset_files)) FROM occupied_assets`)
-				expected := a
-				if r.status == 204 {
-					expected = b
-				}
-				f.assertDB(t, "SELECT EXISTS(SELECT FROM occupied_assets WHERE file_id=$1::text::uuid)", expected)
+ (bool_and(file_id=ANY($1::text[]::uuid[])) OR bool_and(file_id=ANY($2::text[]::uuid[]))) FROM access_entries`, old, newIDs)
 			}
 		})
 	}
 }
 
-// TestAccessGrantRace 验证执行许可与撤销、到期和释放的竞争。
-func TestAccessGrantRace(t *testing.T) {
+// TestAccessFinishRace 验证关闭、撤销和到期的竞争。
+func TestAccessFinishRace(t *testing.T) {
 	f := filesApp(t, nil)
 	s := access.Service{Pool: f.db, Files: f.service}
 	a := f.upload(t, "a")
 	secret := rand.Text() + rand.Text()
 	handler := s.Handler(secret)
-	for _, mode := range []string{"revoke", "expire", "delayed-claim", "release"} {
+	for _, mode := range []string{"revoke", "expire", "repeat"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			ticket, e := s.Issue(ctx, f.owner, access.Selection{Files: []string{a}})
 			checkFile(t, e)
-			q := delivery.Request{ID: ticket.ID, Key: strings.ToLower(rand.Text()), Container: strings.Repeat("a", 64)}
+			q := delivery.Request{ID: ticket.ID}
 			b, _ := json.Marshal(q)
 			call := func(op string) int {
 				r := httptest.NewRequest("POST", "/internal/access/"+op, bytes.NewReader(b))
 				r.Header.Set("X-Service-Key", secret)
-				r.Header.Set("X-Recovery", ticket.Recovery())
 				r.Header.Set("X-Access-Token", ticket.Token)
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, r)
 				return w.Code
 			}
-			if mode == "delayed-claim" {
-				if call("abandon") != 200 || call("claim") != 403 || call("grant") != 403 {
-					t.Fatal("late claim accepted")
-				}
-				return
-			}
-			if call("claim") != 200 {
-				t.Fatal("claim")
-			}
 			done := make(chan int, 1)
-			if mode == "release" {
-				if call("grant") != 200 {
-					t.Fatal("grant")
+			go func() { done <- call("finish") }()
+			switch mode {
+			case "repeat":
+				if call("finish") != 204 {
+					t.Fatal("concurrent close")
 				}
-				go func() { done <- call("release") }()
-				if call("release") != 200 || <-done != 200 || call("grant") != 403 {
-					t.Fatal("release conflict")
-				}
-				return
-			}
-			go func() { done <- call("grant") }()
-			if mode == "expire" {
-				_, e = f.db.Exec(ctx, "UPDATE data_access SET expires_at=clock_timestamp() WHERE id=$1::text::uuid", ticket.ID)
-				checkFile(t, e)
-				checkFile(t, s.Sweep(ctx))
-			} else {
+			case "revoke":
 				checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
+			case "expire":
+				f.exec(t, "UPDATE data_access SET expires_at=clock_timestamp()")
 			}
-			status := <-done
-			f.assertDB(t, "SELECT state<>'RELEASED' AND (state='GRANTED')=$2 FROM data_access WHERE id=$1::text::uuid", ticket.ID, status == 200)
-			if status != 200 && call("grant") != 403 {
-				t.Fatal("late grant")
+			if <-done != 204 || call("finish") != 204 || call("manifest") != 403 {
+				t.Fatal("close race")
 			}
-			if call("release") != 200 || call("grant") != 403 {
-				t.Fatal("termination")
+			f.exec(t, "UPDATE data_access SET closed_at=now()-interval '2 days'")
+			checkFile(t, s.Sweep(ctx))
+			if call("finish") != 403 {
+				t.Fatal("expired history")
 			}
+
 		})
 	}
 }
 
-// TestAccessOpen 在读取第一块前撤销未认领授权，验证连接归还、旧流可读和新读拒绝。
+// TestAccessOpen 在读取第一块前撤销授权，验证连接归还、旧流可读和新读拒绝。
 func TestAccessOpen(t *testing.T) {
 	f := filesApp(t, nil)
 	id := f.upload(t, "abc")
@@ -693,4 +851,125 @@ func TestAccessDisconnect(t *testing.T) {
 			t.Fatal("object descriptor leaked")
 		}
 	}
+}
+
+// TestRunnerSlots 用同一实例的四个真实容器检查并发上限和取消后回收。
+func TestRunnerSlots(t *testing.T) {
+	if os.Getenv("TEST_COMPUTE") != "1" {
+		t.Skip("set TEST_COMPUTE=1")
+	}
+	f := filesApp(t, nil)
+	s := access.Service{Pool: f.db, Files: f.service}
+	a := f.upload(t, "a")
+	secret := rand.Text() + rand.Text()
+	h := s.Handler(secret)
+	interrupted, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	var cancelFile atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/internal/access/file" && cancelFile.CompareAndSwap(true, false) {
+			interrupt()
+			return
+		}
+		h.ServeHTTP(w, req)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "service")
+	checkFile(t, os.WriteFile(path, []byte(secret), 0600))
+	root := t.TempDir()
+	checkFile(t, os.Chmod(root, 0700))
+	t.Setenv("ACCESS_SECRET_FILE", path)
+	t.Setenv("ACCESS_PORT", strings.Split(server.URL, ":")[2])
+	t.Setenv("COMPUTE_ROOT", root)
+	t.Setenv("COMPUTE_TRUSTED", trusted)
+	ctx, stop := context.WithTimeout(t.Context(), 40*time.Second)
+	defer stop()
+	r, e := compute.Open(ctx)
+	checkFile(t, e)
+	defer r.Close()
+	issue := func() delivery.Ticket {
+		ticket, e := s.Issue(ctx, f.owner, access.Selection{Files: []string{a}})
+		checkFile(t, e)
+		return ticket
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	spec := rt.Spec{Image: trusted, Argv: []string{"python3", "-c", "import time;open('/outputs/y','w').write('alive');time.sleep(60)"}, Output: "y"}
+	type outcome struct {
+		key string
+		err error
+	}
+	cancelFile.Store(true)
+	if k, e := r.Run(interrupted, issue(), spec); k != "" || e == nil {
+		t.Fatal("canceled transfer started", k, e)
+	}
+	f.assertDB(t, "SELECT closed_at IS NOT NULL FROM data_access")
+	done := make(chan outcome, 4)
+	for range 4 {
+		ticket := issue()
+		go func() { k, e := r.Run(run, ticket, spec); done <- outcome{k, e} }()
+	}
+	waitUntil(t, ctx, func() bool {
+		paths, _ := filepath.Glob(root + "/*/outputs/y")
+		for _, p := range paths {
+			b, _ := os.ReadFile(p)
+			if string(b) != "alive" {
+				return false
+			}
+		}
+		return len(paths) == 4
+	})
+	if _, e = r.Run(ctx, issue(), spec); !errors.Is(e, rt.ErrBusy) {
+		t.Error(e)
+	}
+	f.assertDB(t, "SELECT count(*)=6 AND bool_and(closed_at IS NOT NULL) FROM data_access")
+	cancel()
+	for range 4 {
+		res := <-done
+		if !errors.Is(res.err, context.Canceled) {
+			t.Error(res.err)
+		}
+		checkFile(t, r.Local.Cleanup(res.key))
+	}
+	states, e := r.Local.List(ctx)
+	if e != nil || len(states) > 0 {
+		t.Fatal(states, e)
+	}
+}
+
+// TestAccessMembership 检查混合成员不能被过滤成部分清单，旧外部版本只交付已有本地文件。
+func TestAccessMembership(t *testing.T) {
+	f := filesApp(t, nil)
+	ctx := t.Context()
+	s := access.Service{Pool: f.db, Files: f.service}
+	a := f.upload(t, "a")
+	b := meta(t, f.post(t, "b", "b", "", "", 201)).ID
+	d := f.dataset(t, a, b)
+	_, v := f.legacyVersion(t)
+	f.exec(t, "INSERT INTO model_version_files(model_version_id,file_id,path) VALUES($1::text::uuid,$2::text::uuid,'dir/local')", v, a)
+	q := access.Selection{Datasets: []string{d}, Versions: []string{v}}
+	deny := func() {
+		t.Helper()
+		if _, e := s.Issue(ctx, f.owner, q); e == nil {
+			t.Fatal("incomplete selection accepted")
+		}
+		f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access)")
+	}
+	f.exec(t, "UPDATE files SET status='DELETING' WHERE id=$1::text::uuid", b)
+	deny()
+	f.exec(t, "UPDATE files SET status='READY',size_bytes=5000000000 WHERE id=$1::text::uuid", b)
+	deny()
+	f.exec(t, "UPDATE files SET size_bytes=1 WHERE id=$1::text::uuid", b)
+	f.exec(t, "UPDATE model_version_files SET path='dir/%2e'")
+	deny()
+	f.exec(t, "UPDATE model_version_files SET path='dir/local'")
+	f.exec(t, "UPDATE users SET status='disabled' WHERE id=$1::text::uuid", f.owner)
+	deny()
+	f.exec(t, "UPDATE users SET status='active' WHERE id=$1::text::uuid", f.owner)
+	ticket, e := s.Issue(ctx, f.owner, q)
+	checkFile(t, e)
+	f.assertDB(t, "SELECT count(*)=3 AND bool_or(path=$1) FROM access_entries", "models/"+v+"/dir/local")
+	checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
+	f.api(t, "DELETE", datasets+"/"+d, "", 204)
+	f.api(t, "DELETE", "/files/"+a, "", 409)
 }

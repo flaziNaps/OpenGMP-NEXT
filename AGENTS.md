@@ -6,7 +6,7 @@ This guide applies across the repository. Read the relevant code and tests befor
 
 - `go.mod` defines the Go toolchain and dependencies for this single-module monorepo.
 - `cmd/platform` is the Platform Service entry point. Its Go and Gin implementation lives in `internal/platform/`. Authentication, local user management, and private project management are implemented there.
-- `cmd/task` is a service skeleton. `cmd/compute` opens the local access manager and reconciles existing instances. Keep project metadata in the Platform Service.
+- `cmd/task` and `cmd/compute` are service skeletons. Trusted callers use `internal/compute/access` for delivery and `internal/compute/runtime` for local execution and recovery. Keep project metadata in the Platform Service.
 - `migrations/` contains numbered PostgreSQL migrations. `compose.yaml` provides PostgreSQL and Redis for local development.
 - `test/unit/` contains unit tests by module. `test/integration/platform/` contains Platform HTTP integration tests and the Mock OIDC fixture.
 - `api/openapi/` contains the HTTP API contract. Update the OpenAPI description and the interface document when an endpoint or response changes. [Interface documentation](接口文档.md)

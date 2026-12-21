@@ -11,6 +11,11 @@ import (
 // LoadConfig 从 COMPUTE_ 环境变量加载配置。必须提供逗号分隔的可信摘要清单。
 func LoadConfig() (Config, error) {
 	c := Defaults()
+	for _, key := range []string{"INPUT_BYTES", "MODEL_BYTES", "INPUT_FILES", "MODEL_FILES"} {
+		if _, ok := os.LookupEnv("COMPUTE_" + key); ok {
+			return Config{}, fmt.Errorf("obsolete COMPUTE_%s: %w", key, ErrInvalid)
+		}
+	}
 	for key, target := range map[string]*string{"SOCKET": &c.Socket, "ROOT": &c.Root, "INSTANCE": &c.Instance} {
 		if v, ok := os.LookupEnv("COMPUTE_" + key); ok {
 			*target = v
@@ -18,8 +23,7 @@ func LoadConfig() (Config, error) {
 	}
 	c.Trusted = strings.Split(os.Getenv("COMPUTE_TRUSTED"), ",")
 	for key, target := range map[string]*int64{
-		"INPUT_BYTES": &c.Stage.InputBytes, "MODEL_BYTES": &c.Stage.ModelBytes,
-		"INPUT_FILES": &c.Stage.Inputs, "MODEL_FILES": &c.Stage.Models,
+		"STAGE_FILE_BYTES": &c.Stage.FileBytes, "STAGE_FILES": &c.Stage.Files,
 		"STAGE_RUN_BYTES": &c.Stage.RunBytes, "STAGE_TOTAL_BYTES": &c.Stage.TotalBytes,
 		"STAGE_TOTAL_FILES": &c.Stage.TotalFiles, "STAGE_FREE_BYTES": &c.Stage.FreeBytes,
 		"CPU": &c.Default.CPU, "MEMORY_BYTES": &c.Default.MemoryBytes, "PIDS": &c.Default.PIDs,

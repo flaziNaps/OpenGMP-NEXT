@@ -64,7 +64,7 @@ func open(t *testing.T, c rt.Config) rt.Runtime {
 }
 
 func spec(code string) rt.Spec {
-	return rt.Spec{Image: image, Argv: []string{"python3", "-u", "-c", code}, Inputs: map[string][]byte{"x": []byte("3 4")}, Models: map[string][]byte{"power": []byte("2")}, Output: "y"}
+	return rt.Spec{Image: image, Argv: []string{"python3", "-u", "-c", code}, Inputs: map[string]rt.Source{"x": rt.Bytes([]byte("3 4")), "power": rt.Bytes([]byte("2"))}, Output: "y"}
 }
 
 const idle = "import time;print('ready');time.sleep(60)"
@@ -171,7 +171,7 @@ func TestCompute(t *testing.T) {
 	must(t, r.Start(ctx, k))
 	out := exec(t, r, k, `import sys
 x=map(int,open('/inputs/x').read().split())
-p=int(open('/models/power').read())
+p=int(open('/inputs/power').read())
 print(sum(i**p for i in x),file=open('/outputs/y','w'))
 print('done');print('warning',file=sys.stderr)`, 0)
 	if !strings.Contains(out, "false:done") || !strings.Contains(out, "true:warning") {

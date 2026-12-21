@@ -114,6 +114,11 @@ func browser(t testing.TB) *http.Client {
 // infrastructure 连接真实 PostgreSQL 和 Redis。每次测试使用单独的数据库结构，结束时清理。
 func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 	t.Helper()
+	return migratedInfrastructure(t, 7)
+}
+
+func migratedInfrastructure(t *testing.T, version int) (*pgxpool.Pool, *redis.Client) {
+	t.Helper()
 	dsn, addr := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_REDIS_ADDR")
 	if dsn == "" && addr == "" {
 		t.Skip("set TEST_DATABASE_URL and TEST_REDIS_ADDR to run PostgreSQL/Redis integration tests")
@@ -150,7 +155,7 @@ func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql", "000004_create_datasets.up.sql", "000005_create_models.up.sql", "000006_data_access.up.sql"} {
+	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql", "000004_create_datasets.up.sql", "000005_create_models.up.sql", "000006_data_access.up.sql", "000007_delivery.up.sql"}[:version] {
 		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)

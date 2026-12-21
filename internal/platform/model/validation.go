@@ -50,8 +50,9 @@ func validText(s string, max int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= max && !strings.ContainsRune(s, 0)
 }
 
+// ValidPath 检查单个模型清单路径，发布和交付均须校验。
 // 路径按原始 UTF-8 字节比较。拒绝转义、不可见格式符和解码替换符，避免产生歧义。
-func validPath(path string) bool {
+func ValidPath(path string) bool {
 	if len(path) > 1024 || !utf8.ValidString(path) || strings.ContainsAny(path, "\\:%") || strings.IndexFunc(path, unicode.IsControl) >= 0 ||
 		strings.ContainsRune(path, utf8.RuneError) || strings.ContainsFunc(path, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
 		return false
@@ -68,7 +69,7 @@ func validPath(path string) bool {
 func checkPaths(files []link) error {
 	paths := make(map[string]bool, len(files))
 	for _, f := range files {
-		if !validPath(f.Path) || paths[f.Path] {
+		if !ValidPath(f.Path) || paths[f.Path] {
 			return pathConflict
 		}
 		paths[f.Path] = true
@@ -146,7 +147,7 @@ func (in *input) decode(body []byte, kind bodyKind) error {
 			return invalidParameters
 		}
 	case fileBody:
-		if !httpapi.UUID(in.fileID) || !validPath(in.path) {
+		if !httpapi.UUID(in.fileID) || !ValidPath(in.path) {
 			return invalidParameters
 		}
 	case refBody:

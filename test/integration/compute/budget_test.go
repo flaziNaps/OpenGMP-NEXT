@@ -16,7 +16,7 @@ import (
 func tiny(t *testing.T) rt.Config {
 	t.Helper()
 	c := config(t)
-	c.Stage = rt.Staging{InputBytes: 3, ModelBytes: 2, Inputs: 1, Models: 1, RunBytes: 4, TotalBytes: 4, TotalFiles: 2, FreeBytes: 4096}
+	c.Stage = rt.Staging{FileBytes: 3, Files: 2, RunBytes: 4, TotalBytes: 4, TotalFiles: 2, FreeBytes: 4096}
 	return c
 }
 
@@ -31,11 +31,11 @@ func TestStageBudget(t *testing.T) {
 	c := tiny(t)
 	r := open(t, c)
 	for name, change := range map[string]func(rt.Spec){
-		"input":    func(s rt.Spec) { s.Inputs["x"] = []byte("1234"); delete(s.Models, "power") },
-		"model":    func(s rt.Spec) { s.Models["power"] = []byte("123"); delete(s.Inputs, "x") },
-		"inputs":   func(s rt.Spec) { s.Inputs["z"] = nil },
-		"models":   func(s rt.Spec) { s.Models["z"] = nil },
-		"combined": func(s rt.Spec) { s.Models["power"] = []byte("12") },
+		"input":    func(s rt.Spec) { s.Inputs["x"] = rt.Bytes([]byte("1234")); delete(s.Inputs, "power") },
+		"model":    func(s rt.Spec) { s.Inputs["power"] = rt.Bytes([]byte("1234")); delete(s.Inputs, "x") },
+		"inputs":   func(s rt.Spec) { s.Inputs["z"] = rt.Bytes(nil) },
+		"models":   func(s rt.Spec) { s.Inputs["z"] = rt.Bytes(nil) },
+		"combined": func(s rt.Spec) { s.Inputs["power"] = rt.Bytes([]byte("12")) },
 	} {
 		t.Run(name, func(t *testing.T) { s := spec(idle); change(s); rejectBudget(t, r, s) })
 	}
@@ -76,8 +76,8 @@ func TestStageConcurrency(t *testing.T) {
 	must(t, r.Remove(t.Context(), k))
 	rejectBudget(t, r, spec(idle))
 	small := spec(idle)
-	small.Inputs["x"] = nil
-	path := filepath.Join(c.Root, k, "models")
+	small.Inputs["x"] = rt.Bytes(nil)
+	path := filepath.Join(c.Root, k, "inputs")
 	must(t, os.Chmod(path, 0500))
 	if err := r.Cleanup(k); err == nil {
 		t.Fatal("cleanup unexpectedly succeeded")
@@ -98,8 +98,8 @@ func TestStageConcurrency(t *testing.T) {
 	c.Stage.TotalBytes = 100
 	r = open(t, c)
 	s := spec(idle)
-	s.Inputs["x"] = nil
-	s.Models["power"] = nil
+	s.Inputs["x"] = rt.Bytes(nil)
+	s.Inputs["power"] = rt.Bytes(nil)
 	k, e := r.Create(t.Context(), s)
 	must(t, e)
 	rejectBudget(t, r, s)
@@ -124,7 +124,7 @@ func TestStageWriteFailure(t *testing.T) {
 	signal.Ignore(unix.SIGXFSZ)
 	must(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 2048, Max: old.Max}))
 	s := spec(idle)
-	s.Inputs["x"] = make([]byte, 4096)
+	s.Inputs["x"] = rt.Bytes(make([]byte, 4096))
 	key, e := r.Create(t.Context(), s)
 	must(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &old))
 	if key != "" || !errors.Is(e, unix.EFBIG) {

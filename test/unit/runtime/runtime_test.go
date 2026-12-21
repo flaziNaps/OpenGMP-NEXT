@@ -99,3 +99,21 @@ func TestPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestStageUpgrade(t *testing.T) {
+	t.Setenv("COMPUTE_TRUSTED", "example/image@sha256:"+strings.Repeat("a", 64))
+	t.Setenv("COMPUTE_STAGE_FILE_BYTES", "200")
+	t.Setenv("COMPUTE_STAGE_FILES", "12")
+	c, e := rt.LoadConfig()
+	if e != nil || c.Stage.FileBytes != 200 || c.Stage.Files != 12 {
+		t.Fatal(c, e)
+	}
+	for _, k := range []string{"INPUT_BYTES", "MODEL_BYTES", "INPUT_FILES", "MODEL_FILES"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv("COMPUTE_"+k, "1")
+			if _, e := rt.LoadConfig(); !errors.Is(e, rt.ErrInvalid) || !strings.Contains(e.Error(), k) {
+				t.Fatal(e)
+			}
+		})
+	}
+}

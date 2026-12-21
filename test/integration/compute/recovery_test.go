@@ -79,9 +79,9 @@ func TestAdmission(t *testing.T) {
 	c := config(t)
 	r := open(t, c)
 	ctx := t.Context()
-	for _, name := range []string{"/var/run/docker.sock", "../x", "a/b", ".", "..", ""} {
+	for _, name := range []string{"/var/run/docker.sock", "../x", "a//b", ".", "..", ""} {
 		s := spec(idle)
-		s.Models = map[string][]byte{name: nil}
+		s.Inputs[name] = rt.Bytes(nil)
 		if _, e := r.Create(ctx, s); !errors.Is(e, rt.ErrInvalid) {
 			t.Fatal(e)
 		}

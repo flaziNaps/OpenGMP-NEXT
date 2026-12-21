@@ -174,7 +174,8 @@ func (r repository) beginDelete(ctx context.Context, owner, id string) (operatio
 		}
 		var linked bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM dataset_files WHERE file_id=$1::text::uuid)
- OR EXISTS(SELECT FROM occupied_assets WHERE file_id=$1::text::uuid)
+ OR EXISTS(SELECT FROM access_entries e JOIN data_access a ON a.id=e.access_id
+ WHERE e.file_id=$1::text::uuid AND a.closed_at IS NULL AND a.expires_at>clock_timestamp())
  OR EXISTS(SELECT FROM model_version_files WHERE file_id=$1::text::uuid)`, id).Scan(&linked); err != nil {
 			return err
 		}
@@ -236,7 +237,7 @@ func (r repository) recoveryOwner(ctx context.Context, id string) (string, error
 func Ready(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, `SELECT f.id,f.owner_id,f.storage_key,f.original_name,f.name,f.media_type,f.size_bytes,
 	f.sha256,f.reserved_bytes,f.status,f.failure_code,f.created_at,f.updated_at,f.deleted_at,
-	u.user_id,u.used_bytes,u.reserved_bytes,u.updated_at,s.id,s.bound
-	FROM files f,file_usage u,file_storage s,occupied_assets LIMIT 0`)
+	u.user_id,u.used_bytes,u.reserved_bytes,u.updated_at,s.id,s.bound,a.closed_at,a.expires_at,a.digest,e.file_id,e.access_id,e.path,e.size_bytes,e.sha256
+	FROM files f,file_usage u,file_storage s,data_access a,access_entries e LIMIT 0`)
 	return err
 }

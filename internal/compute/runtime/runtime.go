@@ -37,9 +37,9 @@ var ErrEngine = errors.New("engine unavailable")
 // ErrBudget 表示暂存数量、字节或磁盘余量不足。
 var ErrBudget = errors.New("staging budget exceeded")
 
-// Staging 限制输入和模型副本。总文件数包括空文件，字节按逻辑长度累计。
+// Staging 限制输入副本。空文件计数，子目录各占一个实例条目和 4096 字节。
 type Staging struct {
-	InputBytes, ModelBytes, Inputs, Models      int64
+	FileBytes, Files                            int64
 	RunBytes, TotalBytes, TotalFiles, FreeBytes int64
 }
 
@@ -60,7 +60,7 @@ type Config struct {
 // Defaults 返回部署默认值，镜像白名单默认为空。
 func Defaults() Config {
 	return Config{Socket: "/var/run/docker.sock", Root: "/srv/opengmp/compute", Instance: "local",
-		Stage: Staging{InputBytes: 800_000_000, ModelBytes: 800_000_000, Inputs: 1000, Models: 1000,
+		Stage: Staging{FileBytes: 800_000_000, Files: 1000,
 			RunBytes: 5_000_000_000, TotalBytes: 10_000_000_000, TotalFiles: 10_000, FreeBytes: 1_000_000_000},
 		Default: Resources{1, 1_000_000_000, 128}, Max: Resources{4, 8_000_000_000, 512},
 		WorkBytes: 64 << 20, TempBytes: 16 << 20, OutputBytes: 64 << 20, LogBytes: 1 << 20, StreamBytes: 4 << 20, Timeout: 5 * time.Minute}
@@ -85,7 +85,7 @@ func (c Config) Validate() error {
 		}
 	}
 	b := c.Stage
-	for _, v := range []int64{b.InputBytes, b.ModelBytes, b.RunBytes, b.TotalBytes, b.FreeBytes, b.Inputs, b.Models, b.TotalFiles} {
+	for _, v := range []int64{b.FileBytes, b.RunBytes, b.TotalBytes, b.FreeBytes, b.Files, b.TotalFiles} {
 		if v <= 0 {
 			return ErrInvalid
 		}
@@ -103,16 +103,16 @@ func (r Resources) fits(m Resources) bool {
 	return r.CPU > 0 && r.CPU <= m.CPU && r.MemoryBytes >= 6<<20 && r.MemoryBytes <= m.MemoryBytes && r.PIDs > 0 && r.PIDs <= m.PIDs
 }
 
+// MaxRunning 是每个实例同时运行的容器上限，重连后仍计入在途容器。
+const MaxRunning = 4
+
 // Spec 指定主进程和受控文件，省略 Limits 时使用整套默认值。
 type Spec struct {
-	Image                      string
-	Argv                       []string
-	Limits                     *Resources
-	Inputs, Models             map[string][]byte
-	InputStreams, ModelStreams map[string]Source
-	// BeforeStage 和 BeforeCreate 分别在首次写盘和引擎调用之前执行，失败中止创建。
-	BeforeStage, BeforeCreate func(string) error
-	Output                    string
+	Image  string
+	Argv   []string
+	Limits *Resources
+	Inputs map[string]Source
+	Output string
 }
 
 // State 记录稳定句柄、实际容器和镜像身份。退出后 ExitCode 有效。
@@ -145,6 +145,8 @@ type Runtime interface {
 	Images(context.Context) ([]string, error)
 	Exists(context.Context, string) (bool, error)
 	Pull(context.Context, string) error
+	// Prepare 返回时整批输入已关闭并完成校验。调用方随后可创建容器或显式清理。
+	Prepare(context.Context, Spec) (*Prepared, error)
 	// Create 出错仍可能返回有效句柄。ErrUnknown 表示创建结果未确认，
 	// 必须保留句柄并核对 List 和 Inspect，禁止盲目重复创建。
 	Create(context.Context, Spec) (string, error)
@@ -159,7 +161,7 @@ type Runtime interface {
 	Stop(context.Context, string) error
 	Remove(context.Context, string) error
 	OpenResult(string, string) (io.ReadCloser, error)
-	// Cleanup 重新确认原容器已消失才删除结果，无法联系引擎时保留现场。
+	// Cleanup 可放弃未提交的准备目录。提交后须确认原容器已移除，失联时保留现场。
 	Cleanup(string) error
 	Close() error
 }

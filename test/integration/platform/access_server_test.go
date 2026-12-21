@@ -77,5 +77,5 @@ func TestAccessServerRestart(t *testing.T) {
 		old = secret
 	}
 	checkFile(t, s.Revoke(t.Context(), f.owner, ticket.ID))
-	f.assertDB(t, "SELECT count(*)=2 FROM access_events")
+	f.assertDB(t, "SELECT count(*)=1 FROM data_access WHERE closed_at IS NOT NULL")
 }

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -42,7 +43,7 @@ check(set(os.listdir('/sys/class/net'))=={'lo'})
 for path,limit in [('/workspace',work),('/tmp',tmp),('/dev/shm',tmp)]:
  s=os.statvfs(path)
  check(0<s.f_blocks*s.f_frsize<=limit)
-for path in ['/','/inputs','/models']: check(os.statvfs(path).f_flag & os.ST_RDONLY)
+for path in ['/','/inputs']: check(os.statvfs(path).f_flag & os.ST_RDONLY)
 check(resource.getrlimit(resource.RLIMIT_FSIZE)==(out,out))
 lib=ctypes.CDLL(None,use_errno=True)
 check(lib.fallocate(-1,0,0,4096)==-1 and ctypes.get_errno()==errno.EPERM)
@@ -89,81 +90,125 @@ func host(c Config, r Resources, dir, out string) (*container.HostConfig, error)
 		LogConfig: container.LogConfig{Type: "local", Config: map[string]string{"max-size": strconv.FormatInt(c.LogBytes, 10), "max-file": "2", "compress": "false"}},
 		Tmpfs:     map[string]string{"/workspace": tmp(c.WorkBytes), "/tmp": tmp(c.TempBytes)}, ShmSize: c.TempBytes,
 	}
-	for _, name := range []string{"inputs", "models", "outputs/" + out} {
+	for _, name := range []string{"inputs", "outputs/" + out} {
 		h.Mounts = append(h.Mounts, mount.Mount{Type: mount.TypeBind, Source: filepath.Join(dir, name), Target: "/" + name, ReadOnly: !strings.HasPrefix(name, "outputs/"), BindOptions: &mount.BindOptions{NonRecursive: true}})
 	}
 	return h, nil
 }
 
+// Prepared 持有已校验的独立副本。只能创建一次，放弃创建时可按 Key 调用 Cleanup。
+type Prepared struct {
+	d       *docker
+	key     string
+	options client.ContainerCreateOptions
+}
+
+// Key 返回本次暂存的本地句柄。
+func (p *Prepared) Key() string { return p.key }
+
 func (d *docker) Create(ctx context.Context, s Spec) (string, error) {
-	if err := d.enter(); err != nil {
+	p, err := d.Prepare(ctx, s)
+	if err != nil {
 		return "", err
+	}
+	return p.Create(ctx)
+}
+
+func (d *docker) Prepare(ctx context.Context, s Spec) (*Prepared, error) {
+	if err := d.enter(); err != nil {
+		return nil, err
 	}
 	defer d.life.RUnlock()
 	if !slices.Contains(d.cfg.Trusted, s.Image) {
-		return "", ErrUnsafe
+		return nil, ErrUnsafe
 	}
 	r := d.cfg.Default
 	if s.Limits != nil {
 		r = *s.Limits
 	}
 	if !validArgs(s.Argv) || !filename.MatchString(s.Output) || !r.fits(d.cfg.Max) {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	u, err := d.cfg.Stage.measure(s)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := d.check(ctx); err != nil {
-		return "", err
+		return nil, err
 	}
 	img, err := d.api.ImageInspect(ctx, s.Image)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if img.Config == nil || len(img.Config.Volumes) > 0 {
-		return "", ErrUnsafe
+		return nil, ErrUnsafe
 	}
 	key := strings.ToLower(rand.Text())
-	// Docker 可能在 Create 返回之前就把容器暴露给 List。
+	// 防止检查或清理与同一份未完成的暂存并发。
 	if _, busy := d.locks.LoadOrStore(key, true); busy {
-		return "", ErrBusy
+		return nil, ErrBusy
 	}
 	defer d.locks.Delete(key)
-	if s.BeforeStage != nil {
-		if err = s.BeforeStage(key); err != nil {
-			return "", err
-		}
-	}
 	dir := filepath.Join(d.cfg.Root, key)
 	if err = d.prepare(ctx, key, s, r, u); err != nil {
-		return "", err
+		return nil, err
 	}
 	identity, err := d.mountIdentity(key)
 	if err == nil {
 		err = os.WriteFile(d.path(key, "mounts"), identity, 0600)
 	}
 	if err != nil {
-		return "", errors.Join(ErrUnsafe, err, d.discard(key))
+		return nil, errors.Join(ErrUnsafe, err, d.discard(key))
 	}
 	h, err := host(d.cfg, r, dir, s.Output)
 	if err != nil {
-		return "", errors.Join(err, d.discard(key))
+		return nil, errors.Join(err, d.discard(key))
 	}
 	cfg := &container.Config{Image: img.ID, User: user, WorkingDir: "/workspace", Entrypoint: []string{""}, Cmd: command(d.cfg, r, s.Argv), NetworkDisabled: true,
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{ownerLabel: d.owner, keyLabel: key}}
-	// 只有能证明请求被拒绝时才回滚。网络中断和服务端错误保留全部副本。
 	if err = ctx.Err(); err != nil {
-		return "", errors.Join(err, d.discard(key))
+		return nil, errors.Join(err, d.discard(key))
 	}
-	if s.BeforeCreate != nil {
-		if err = s.BeforeCreate(key); err != nil {
-			return "", errors.Join(err, d.discard(key))
-		}
+	return &Prepared{d, key, client.ContainerCreateOptions{Name: "ogmp-" + key, Config: cfg, HostConfig: h}}, nil
+}
+
+// Create 只提交当前准备好的命令。结果不明时保留句柄供重连核对。
+func (p *Prepared) Create(ctx context.Context) (string, error) {
+	d, key := p.d, p.key
+	unlock, err := d.lock(key)
+	if err != nil {
+		return key, err
 	}
-	result, err := d.api.ContainerCreate(ctx, client.ContainerCreateOptions{Name: "ogmp-" + key, Config: cfg, HostConfig: h})
+	defer unlock()
+	dir := filepath.Join(d.cfg.Root, key)
+	if err = ctx.Err(); err != nil {
+		return key, err
+	}
+	if err = d.check(ctx); err != nil {
+		return key, err
+	}
+	expected, err := os.ReadFile(d.path(key, "mounts"))
+	if err != nil {
+		return key, err
+	}
+	actual, err := d.mountIdentity(key)
+	if err != nil || !bytes.Equal(actual, expected) {
+		return key, errors.Join(ErrUnsafe, err)
+	}
+	// 原子交接后即使进程退出，也不能将未确认的创建当成普通暂存失败。
+	if err = os.Rename(d.path(key, "preparing"), d.path(key, "creating")); err != nil {
+		return key, err
+	}
+	result, err := d.api.ContainerCreate(ctx, p.options)
 	if errdefs.IsInvalidArgument(err) || errdefs.IsNotFound(err) || errdefs.IsConflict(err) {
-		return "", errors.Join(err, d.discard(key))
+		// 明确拒绝后恢复未提交标记，清理失败时仍能重试。
+		if markErr := os.Rename(d.path(key, "creating"), d.path(key, "preparing")); markErr != nil {
+			return key, errors.Join(err, markErr)
+		}
+		if cleanupErr := d.discard(key); cleanupErr != nil {
+			return key, errors.Join(err, cleanupErr)
+		}
+		return "", err
 	}
 	if err != nil {
 		return key, errors.Join(ErrUnknown, err)

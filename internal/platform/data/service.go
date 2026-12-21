@@ -66,7 +66,7 @@ func (s service) patch(ctx context.Context, r request) (any, error) {
 
 func (s service) remove(ctx context.Context, r request) (any, error) {
 	return nil, s.write(ctx, func(tx pgx.Tx) error {
-		if err := lockUnoccupied(ctx, tx, r); err != nil {
+		if err := lockDataset(ctx, tx, r.owner, r.id); err != nil {
 			return err
 		}
 		if err := checkUnreferenced(ctx, tx, r.id); err != nil {
@@ -89,7 +89,7 @@ func (s service) replace(ctx context.Context, r request) (any, error) {
 
 func (s service) unlink(ctx context.Context, r request) (any, error) {
 	return nil, s.write(ctx, func(tx pgx.Tx) error {
-		if err := lockUnoccupied(ctx, tx, r); err != nil {
+		if err := lockDataset(ctx, tx, r.owner, r.id); err != nil {
 			return err
 		}
 		count, overlap, err := fileCounts(ctx, tx, r.id, []string{r.fileID})
@@ -111,7 +111,7 @@ func (s service) unlink(ctx context.Context, r request) (any, error) {
 
 func (s service) changeFiles(ctx context.Context, r request, replace bool) error {
 	return s.write(ctx, func(tx pgx.Tx) error {
-		if err := lockUnoccupied(ctx, tx, r); err != nil {
+		if err := lockDataset(ctx, tx, r.owner, r.id); err != nil {
 			return err
 		}
 		if err := lockFiles(ctx, tx, r); err != nil {

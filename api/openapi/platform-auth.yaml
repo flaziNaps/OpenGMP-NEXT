@@ -410,7 +410,7 @@ paths:
         '503': {$ref: '#/components/responses/FileError'}
     delete:
       operationId: deleteFile
-      description: 仅所有者可删除 READY 文件。存在数据集、模型版本关联或活跃计算占用时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
+      description: 仅所有者可删除 READY 文件。存在数据集、模型版本关联或有效交付授权保护时返回 409 file_referenced。UPLOADING 返回 409 file_state_conflict。DELETING 禁止新下载，已打开的读取可完成，再删返回 409 file_deleting。未结算的删除保留占用，重启时重试，完成后再删返回 404。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -576,7 +576,7 @@ paths:
     delete:
       operationId: deleteDataset
       summary: 软删除未被引用的数据集
-      description: 项目仍引用或计算仍占用时返回 409。成功时解除全部文件关联，保留文件。
+      description: 项目仍引用时返回 409。成功时解除全部文件关联，保留文件。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -615,7 +615,7 @@ paths:
     post:
       operationId: addDatasetFiles
       summary: 批量添加已有文件
-      description: 已关联文件导致整批冲突。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
+      description: 已关联文件导致整批冲突。项目引用不限制组成编辑，已签发的交付清单保持不变。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -638,7 +638,7 @@ paths:
     put:
       operationId: replaceDatasetFiles
       summary: 原子替换全部关联文件
-      description: 允许与原集合重叠，禁止空集合。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
+      description: 允许与原集合重叠，禁止空集合。项目引用不限制组成编辑，已签发的交付清单保持不变。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -665,7 +665,7 @@ paths:
     delete:
       operationId: removeDatasetFile
       summary: 移除一个文件关联
-      description: 禁止移除最后一个文件。项目引用不限制组成编辑，活跃计算占用期间拒绝修改。
+      description: 禁止移除最后一个文件。项目引用不限制组成编辑，已签发的交付清单保持不变。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -855,7 +855,7 @@ paths:
     delete:
       operationId: deleteModel
       summary: 软删除无项目引用的模型及全部版本
-      description: 任何有效版本被项目引用或被计算占用时返回 409。软删除全部有效版本并解除清单关联，保留原文件与外部实体。
+      description: 任何有效版本被项目引用时返回 409。软删除全部有效版本并解除清单关联，保留原文件与外部实体。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'
@@ -963,7 +963,7 @@ paths:
     delete:
       operationId: deleteModelVersion
       summary: 软删除未被引用的版本并解除文件关联
-      description: 项目仍引用或计算仍占用时返回 409。软删除解除清单关联，保留 File。
+      description: 项目仍引用时返回 409。软删除解除清单关联，保留 File。
       parameters:
         - $ref: '#/components/parameters/ProjectOrigin'
         - $ref: '#/components/parameters/ProjectCSRFToken'

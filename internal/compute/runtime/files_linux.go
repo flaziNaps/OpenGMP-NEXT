@@ -69,8 +69,24 @@ func (d *docker) admitted(key string) (Resources, error) {
 }
 
 func (d *docker) stage(ctx context.Context, dir string, s Spec, r Resources, left usage) error {
-	reserved := left
-	for group, files := range map[string]map[string][]byte{"inputs": s.Inputs, "models": s.Models, "outputs": {s.Output: nil}} {
+	// 在读取来源之前保存整批预留，准备失败且无法发布清理记录时仍能重算。
+	b, err := json.Marshal(admission{
+		StageBytes: left.bytes, StageFiles: left.files,
+		Image: s.Image, Engine: d.engine, Owner: d.owner, Key: filepath.Base(dir), Limits: r,
+		Work: d.cfg.WorkBytes, Temp: d.cfg.TempBytes, Output: d.cfg.OutputBytes, Log: d.cfg.LogBytes,
+	})
+	if err != nil {
+		return err
+	}
+	// 重算只读取完整的预留记录。进程在写入中退出时，按实际副本计量。
+	tmp := filepath.Join(dir, "limits.next")
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, filepath.Join(dir, "limits")); err != nil {
+		return err
+	}
+	for _, group := range []string{"inputs", "outputs"} {
 		path := filepath.Join(dir, group)
 		if err := os.Mkdir(path, 0755); err != nil {
 			return err
@@ -78,48 +94,25 @@ func (d *docker) stage(ctx context.Context, dir string, s Spec, r Resources, lef
 		if err := os.Chmod(path, 0755); err != nil {
 			return err
 		}
-		for name, data := range files {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if group != "outputs" {
-				if left.files <= 0 || int64(len(data)) > left.bytes {
-					return ErrBudget
-				}
-				left.bytes -= int64(len(data))
-				left.files--
-			}
-			p := filepath.Join(path, name)
-			if err := os.WriteFile(p, data, 0600); err != nil {
-				return err
-			}
-			mode := os.FileMode(0444)
-			// 父目录 0700，容器只获得单个文件的绑定挂载，不能替换目录项。
-			if group == "outputs" {
-				mode = 0666
-			}
-			if err := os.Chmod(p, mode); err != nil {
-				return err
-			}
-		}
 	}
-	for group, sources := range map[string]map[string]Source{"inputs": s.InputStreams, "models": s.ModelStreams} {
-		if e := stageSources(ctx, filepath.Join(dir, group), sources, &left); e != nil {
-			return e
-		}
+	if err := stageSources(ctx, filepath.Join(dir, "inputs"), s.Inputs, &left); err != nil {
+		return err
+	}
+	// 父目录仅宿主可写，容器仅获得预声明文件的绑定挂载。
+	output := filepath.Join(dir, "outputs", s.Output)
+	if err := os.WriteFile(output, nil, 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(output, 0666); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if left != (usage{}) {
 		return ErrBudget
 	}
-	b, err := json.Marshal(admission{
-		StageBytes: reserved.bytes, StageFiles: reserved.files,
-		Image: s.Image, Engine: d.engine, Owner: d.owner, Key: filepath.Base(dir), Limits: r,
-		Work: d.cfg.WorkBytes, Temp: d.cfg.TempBytes, Output: d.cfg.OutputBytes, Log: d.cfg.LogBytes,
-	})
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "limits"), b, 0600)
+	return nil
 }
 
 func (d *docker) OpenResult(key, name string) (io.ReadCloser, error) {
@@ -147,20 +140,39 @@ func (d *docker) OpenResult(key, name string) (io.ReadCloser, error) {
 }
 
 func (d *docker) Cleanup(key string) error {
-	unlock, err := d.lock(key)
+	unlock, err := d.lockKey(key)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	dir := filepath.Join(d.cfg.Root, key)
-	removed, err := os.ReadFile(filepath.Join(dir, "removed"))
-	if err != nil {
-		if _, e := os.Lstat(dir); errors.Is(e, os.ErrNotExist) {
-			return nil
+	r := d.budget.lookup(key)
+	if r == nil {
+		// 只有确实没有未结算占用且目标不存在时，才是幂等重试。
+		if _, e := d.directoryID(key); !errors.Is(e, unix.ENOENT) {
+			return ErrUnsafe
 		}
+		if _, e := os.Lstat(d.path("", cleanupPrefix+key)); !os.IsNotExist(e) {
+			return ErrUnsafe
+		}
+		return nil
+	}
+	if r.intent != nil {
+		return d.resumeCleanup(key, r)
+	}
+	if got, e := d.directoryID(key); e != nil || got != r.target {
+		return errors.Join(ErrUnsafe, e)
+	}
+	if d.preparing(key) {
+		// 旧的部分准备可能尚未写出 limits。已存在的绑定必须与本实例一致。
+		if _, e := d.admission(key); e != nil && !errors.Is(e, os.ErrNotExist) {
+			return e
+		}
+		return d.discard(key)
+	}
+	removed, err := os.ReadFile(d.path(key, "removed"))
+	if err != nil {
 		return errors.Join(ErrState, err)
 	}
-	// 历史版本的空标记不能证明原 ID 已消失。必须重新执行 Remove。
 	id, err := d.recorded(key)
 	if err != nil || id == "" || id != string(removed) {
 		return errors.Join(ErrUnsafe, err)
@@ -170,14 +182,14 @@ func (d *docker) Cleanup(key string) error {
 	if err = d.absent(ctx, key, id); err != nil {
 		return err
 	}
-	return d.discard(key)
+	return d.beginCleanup(key, id)
 }
 
 // 目录层级只允许独占账号维护，容器从未得到父目录写权限。
 // 在引擎解析绑定路径前重新比对设备、inode 和类型，拒绝离线替换。
 func (d *docker) mountIdentity(key string) ([]byte, error) {
 	var entries []string
-	for _, base := range []string{"inputs", "models", "outputs"} {
+	for _, base := range []string{"inputs", "outputs"} {
 		start := len(entries)
 		err := d.walkGroup(key, base, func(p string, st unix.Stat_t) error {
 			entries = append(entries, fmt.Sprintf("%s:%d:%d:%d", p, st.Dev, st.Ino, st.Mode))

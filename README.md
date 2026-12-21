@@ -10,7 +10,7 @@ OpenGMP-Next 是面向地理建模的智能平台，目标是将项目、数据�
 | --- | --- | --- |
 | Platform Service | 身份认证、建模项目、模型资源和数据资产 | 已实现身份认证、本地用户映射和私人项目管理，正式 OpenGMS 联调待完成。[Linux 本地对象存储模块](docs/knowledge/STATUS.md#storage-module)已接入 [File Module](docs/knowledge/STATUS.md#file-module)，支持[私有文件管理](接口文档.md#私有文件)、配额、流式传输和启动补偿。[Data Module](docs/knowledge/STATUS.md#data-module) 支持[个人科研数据集、项目引用与逻辑容量](接口文档.md#科研数据集)。[Model Module](docs/knowledge/STATUS.md#model-module) 支持[私有模型、版本、文件清单和项目引用](接口文档.md#私有模型) |
 | Task Service | 工作流编排、任务调度与状态跟踪 | 已建立入口骨架 |
-| Compute Service | 计算环境、执行节点与任务运行 | 入口负责本地恢复，主动请求 [Platform 交付接口](api/openapi/internal-access.yaml)，无提交 API |
+| Compute Service | 计算环境、执行节点与任务运行 | 入口为空骨架，可信调用方通过包主动请求 [Platform 交付接口](api/openapi/internal-access.yaml)，无提交 API |
 
 [平台功能模块清单](docs/智能建模平台功能模块清单v0.1.md)
 
@@ -37,7 +37,7 @@ cp -n .env.example .env
 docker compose up -d --wait postgres redis
 ```
 
-新数据库按顺序执行五个迁移。已有数据库只执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
+新数据库按顺序执行七个迁移。已有数据库先按[离线切换](#离线切换与回退)排空，再执行尚未应用的迁移。每个数据库只需应用一次各版本迁移。
 
 ```sh
 docker compose exec -T postgres sh -c \
@@ -58,9 +58,12 @@ docker compose exec -T postgres sh -c \
 docker compose exec -T postgres sh -c \
   'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < migrations/000006_data_access.up.sql
+docker compose exec -T postgres sh -c \
+  'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < migrations/000007_delivery.up.sql
 ```
 
-升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。项目删除和文件删除依赖 000004 的数据集表及 000005 的模型表。新版删除及数据集换件还依赖 000006 的占用视图。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集或模型的数据库。
+升级已有实例时，先停服并备份，按顺序补齐迁移后再启动新版 Platform。项目删除和文件删除依赖 000004 的数据集表及 000005 的模型表。文件删除依赖 000007 的授权关闭时间与到期时间。`/readyz` 检查相关表。请勿让缺少引用保护的旧版本连接已有数据集或模型的数据库。
 
 ### 数据集配置
 
@@ -72,7 +75,7 @@ docker compose exec -T postgres sh -c \
 | DATA_MAX_FILES_PER_DATASET | 1000 | 每个数据集关联文件数 |
 | DATA_MAX_DATASETS_PER_PROJECT | 100 | 每个项目引用数据集数 |
 
-调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量。项目容量仅统计本人 READY 文件去重字节数，旧项目容量变量不再读取。项目引用允许编辑组成，仍阻止删除。活跃计算占用仍阻止组成变更及删除。项目引用和解除均可重试。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
+调低上限不移除已有资源，允许读取、删除和解除引用。超过新上限时不能继续增加对应数量。项目容量仅统计本人 READY 文件去重字节数，旧项目容量变量不再读取。项目引用允许编辑组成，仍阻止删除。换件不改变已签发的清单。项目引用和解除均可重试。单批最多 4096 个文件编号。设计见 [ADR-0009](docs/adr/0009-data-management.md)，接口详见[科研数据集](接口文档.md#科研数据集)。
 
 ### 模型配置
 
@@ -99,7 +102,7 @@ Platform 直接运行在 Linux 主机，Compose 仅启动数据库与 Redis。�
 
 > **第一批验收发现数据丢失风险。** 专项修复前的版本若上传发生对象键冲突且冲突标记写库失败，重启或管理员恢复可能删除原件。冲突同时伴随临时清理失败时，在线恢复可能提前退还预留。遇到这些情况或无法确认对象归属时，暂停写入，保全数据库、对象区及日志，交由维护人员核查。[隔离环境复验](docs/knowledge/STATUS.md#file-专项复验)无法判定历史实例是否受损。完成只读核查与审批前，不要用下列重启或单项恢复步骤处理可疑记录。
 
-本版仍使用 000001 至 000006，无新增迁移。先升级上传客户端，按实际文件字节数自动发送唯一 `X-File-Size`，空文件传 0，见[浏览器示例](接口文档.md#上传)。项目统计响应移除 quota_bytes。回退前停止写入并成套备份，核查旧版容量、组成限制和外部写入权限，禁止回退到缺少 05-B 占用保护的版本。不要回滚数据表或解除历史授权。
+File 专项修复不改表，联合切换另需 000007。先升级上传客户端，按实际文件字节数自动发送唯一 `X-File-Size`，空文件传 0，见[浏览器示例](接口文档.md#上传)。项目统计响应移除 quota_bytes。回退前停止写入并成套备份，核查旧版容量、组成限制和外部写入权限，禁止跳过历史授权核查。
 
 专项修复增加 Linux 文件扩展属性要求，无需变更数据库。根目录必须由可信的服务账号独占，禁止其他程序绕过 Storage 修改对象或属性。新上传在发布前将文件 UUID 与独立对象键写入同一 inode 的 `user.opengmp.upload.v1`，启动时会在临时区探测写入、同步、重命名和读取。先在隔离副本验证文件系统、备份还原工具和运行账号支持并保留扩展属性。不能把带待处理记录的库和根目录交给修复前的二进制恢复，旧程序可能误删对象。
 
@@ -173,7 +176,7 @@ go test -race -count=1 ./...
 
 ## 计算运行时
 
-Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 无对外 HTTP API。**单节点独立复验通过，适用范围有限**。见[当时的状态记录](docs/knowledge/STATUS.md#runtime-module)，原独立复验报告缺失。
+[Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可信内部调用。Compute 无对外 HTTP API。历史 05-A 复验只适用于当时版本。见[当时的状态记录](docs/knowledge/STATUS.md#runtime-module)，原独立复验报告缺失。
 
 ### 部署和配置
 
@@ -181,7 +184,7 @@ Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可�
 
 预建专用空目录，账号独占，权限 0700，使用 ext4、4096 字节页、openat2、flock 和 /proc/self/fd。祖先由本账号或 root 控制，无符号链接，组或其他人可写时要求粘滞位。与 STORAGE_ROOT 完全分开。保留实例名、根目录和标记，禁止复制实例。容器改名不改变完整 ID。只读根、受限 tmpfs、输出文件大小硬限制与 seccomp 限制预分配、日志轮转需同时生效。不可用容量监测替代。另为镜像、输入和保留结果预留隔离空间。
 
-调用 [LoadConfig](internal/compute/runtime/config.go) 时给下列后缀加 `COMPUTE_`。也可用 Defaults 后显式设置 Trusted，再调用 New。正式 Compute 入口自动加载。
+调用 [LoadConfig](internal/compute/runtime/config.go) 时给下列后缀加 `COMPUTE_`。也可用 Defaults 后显式设置 Trusted，再调用 New。交付包 Open 自动加载。
 
 | 后缀 | 默认值与约束 |
 | --- | --- |
@@ -189,24 +192,24 @@ Phase 05-A 的 [Runtime Go 包](internal/compute/runtime/runtime.go) 仅供可�
 | TRUSTED | 必填，逗号分隔，无空格。仓库名加 @sha256 和冒号再接 64 位小写十六进制摘要，当前正则不支持端口 |
 | CPU / MEMORY_BYTES / PIDS | 1、1000000000、128。整核，内存至少 6 MiB，向下对齐 4096 字节，PID 为正 |
 | MAX_CPU / MAX_MEMORY_BYTES / MAX_PIDS | 4、8000000000、512。管理员可按节点能力调整，普通申请不可超出当前 Max |
-| INPUT_BYTES / MODEL_BYTES | 各 800000000，分别限制单个输入和模型文件 |
-| INPUT_FILES / MODEL_FILES | 各 1000，每次运行分类计数 |
+| STAGE_FILE_BYTES | 800000000，单份副本 |
+| STAGE_FILES | 1000，每次运行全部副本合计 |
 | STAGE_RUN_BYTES / STAGE_TOTAL_BYTES | 5000000000、10000000000，输入与模型合计，分别按运行和实例限制 |
-| STAGE_TOTAL_FILES / STAGE_FREE_BYTES | 10000 个文件、1000000000 字节磁盘安全余量 |
+| STAGE_TOTAL_FILES / STAGE_FREE_BYTES | 10000 个文件和子目录合计、1000000000 字节磁盘安全余量 |
 | WORK_BYTES / TEMP_BYTES | 67108864、16777216。/workspace 独立，/tmp 与 /dev/shm 各自使用 TEMP_BYTES |
 | OUTPUT_BYTES | 67108864。单个持久输出，RLIMIT_FSIZE 同时约束其他普通文件 |
 | LOG_BYTES / STREAM_BYTES | 1048576、4194304。local 每段轮转阈值，最多两段不压缩。流量按单次调用累计 |
-| TIMEOUT | 5m，Go 正时长，限制 Exec 和交付管理器的 Start 至 Wait，直接调用 Runtime 时主进程由上层控制 |
+| TIMEOUT | 5m，Go 正时长，限制 Exec 和Runner 的 Create 至 Wait，直接调用 Runtime 时主进程由上层控制 |
 
 工作、临时、输出、日志与流的字节值须为 4096 的倍数，范围 4096 至 2^40。默认规格不超过配置上限。Spec.Limits 省略时整套继承，指定时三项均须有效。无 GPU 选项。
 
 Max 技术校验范围上界为 1024 核、2^50 字节、2^30 PID，实际可用值受节点与引擎约束。重开实例降低 Max 后，原超额容器不可首次启动或执行新 Exec。已运行容器不自动调额或停止。
 
-暂存项均为正十进制 int64。每份副本按逻辑长度分别计量，空文件计数。ErrBudget 时检查单文件、数量、合计、可用块和 inode。Remove 不释放额度，Cleanup 成功才释放。重启按实际副本与留存记录取较大值。可用空间检查只估算余量，镜像、日志和留存输出另计。
+暂存项均为正十进制 int64。每份副本按逻辑长度分别计量，空文件计数。每个输入子目录另计 4096 字节及一个实例条目。ErrBudget 时检查单文件、数量、合计、可用块和 inode。Remove 不释放额度，Cleanup 成功才释放。重启按实际副本与留存记录取较大值。可用空间检查只估算余量，镜像、日志和留存输出另计。
 
 ### 调用与排障
 
-1. Images 列本机镜像 ID，Exists、Pull 按可信摘要操作。Create 接收 Spec.Image、Argv、Inputs、Models、Output 和可选 Limits。原字节映射及输出文件名单级，首字符为 ASCII 字母或数字，后续可加点、下划线、短横线，总长至多 96。输入和模型分别挂到 /inputs、/models，结果写到 /outputs 下指定文件。
+1. Images 列本机镜像 ID，Exists、Pull 按可信摘要操作。Spec 指定 Image、Argv、Inputs、Output 和可选 Limits。Inputs 为相对路径到 Source 的映射，小数据可用 runtime.Bytes。统一只读挂到 /inputs。输出文件名单级，首字符为 ASCII 字母或数字，后续可加点、下划线、短横线，总长至多 96，写入 /outputs 下的指定文件。Prepare 完成全部校验和关闭后可用 Prepared.Create 创建一次，未提交时可用 Cleanup 放弃。直接 Create 合并这两步。
 2. 保存 Create 返回的 key，包括同时返回错误的情况。Start 只启动一次，运行中重复调用成功。用 List、Inspect 和 Wait 核实状态。启动成功后检查程序仍可能退出 125，应查 Logs 中的 guard 行号、镜像依赖、挂载和 cgroup。用户程序也可返回 125。
 3. Logs 可跟随主进程，Exec 串行运行 argv，非零退出码见 Result。持续接收 Chunk，按 Stderr 分流，返回后再关闭通道。单块最多 32 KiB，nil 丢弃仍计量。超总量或发送阻塞一秒返回 ErrLimit。取消 Logs 或 Wait 仅停止观察。Exec 附加后发生取消、超时或流错误时尝试强杀整个容器。无法确认退出时按 ErrUnknown 处理。
 4. Stop 提供两秒宽限。Remove 只用于已确认身份且未运行的容器。OpenResult 返回须关闭的流，运行中可能读到半成品。先核实完整 ID 已消失并确认结果已保存，再显式 Cleanup。停止即丢失 tmpfs。Close 释放管理权，容器及结果保留。
@@ -226,13 +229,63 @@ docker ps -a --filter label=org.opengmp.runtime.owner
 
 ### 同节点数据交付部署
 
-先停旧版并备份，依次应用迁移至 000006。无论是否启用内部监听都需要此迁移。Platform 使用原有数据库、Redis、OIDC 和对象区配置，用户监听默认 127.0.0.1:8080。Compute 仅使用 Runtime 配置和下面两个交付变量，禁止给它配置业务数据库或对象区访问权限。两进程都在同一主机网络命名空间运行，不发布或转发内部端口。
+无论是否启用内部监听，均须先完成 000007。Platform 继续使用原有数据库、Redis、OIDC 和对象区。Compute 只接收 Runtime 配置和下列两项，禁止传入业务库、Redis、对象区凭据或挂载。两端共用主机网络命名空间，限制本机账号，不发布、代理或转发内部端口。Docker 管理权限相当于宿主特权，部署仍依赖可信主机与可信调用方。
 
-- `ACCESS_SECRET_FILE` 指向部署系统注入的独立密钥文件，两端内容相同，建议各自账号持有的 0400 文件。使用至少 32 个随机字节的无填充 Base64URL 编码，程序接受 32 至 128 个字母、数字、下划线或短横线。文件不得为符号链接或对组及其他账号开放。Platform 未配置时不监听，显式错误配置会启动失败，Compute 必须配置。更换前暂停签发，替换两侧文件并依次重启 Platform 和 Compute，核对遗留记录。
-- `ACCESS_PORT` 默认 18091，固定绑定及直连 IPv4 回环。限制非可信本机账号，禁止在同端口启动代理。内部网络为明文，双方依赖受控主机和端口归属。不要打开请求头日志。
-- 用 `go build -o bin/platform ./cmd/platform` 和 `go build -o bin/compute ./cmd/compute` 构建。预置受信镜像后依次启动。Compute 根目录独占，常驻进程和测试驱动须使用不同根目录，或先停止原进程。正式入口负责启动核对及每 30 秒重试，不接收提交。可信应用复用 `internal/compute/access.Open` 和 `Manager.Run`。测试票据通过匿名管道传入子进程。
-- 准备期 30 分钟。Platform 启动及每分钟回收过期且未认领的授权。内部并发上限 8，单个 Manager 串行运行，清单响应最多 8 MiB，控制请求 15 秒，文件单次 10 分钟。两侧使用 64 KiB 复制缓冲。流式相对路径最多 18 段、1152 字节，单段 255 字节，每挂载组最多 4096 个子目录。每个子目录额外计 4096 字节和一个累计条目。老字节映射仍限制单级。
-- 只给受限运维角色查询 `access_events` 和 `occupied_assets` 的权限。按 access_id 和 seq 核对状态、句柄及完整容器 ID。应先暂停相关签发，必要时由可信业务层按所有者调用 Revoke。恢复原引擎、根目录、实例名和服务通信，重启唯一 Compute 并确认 RELEASED 事件及占用消失。管理器核实原引擎、完整 ID、标签和绑定，停止遗留运行实例并删除容器。创建结果未知且无可核实实体时保留现场并升级人工核查，禁止直接更新状态、删除关联文件或仅按名称判定。保存审计事件与处理记录。
-- 解除占用后用 Manager.OpenResult 读取保留结果。确认可以丢弃后才调用 Manager.Cleanup。回退前停止新签发，排空未释放授权，保留数据库、对象区与运行目录的一致备份。存在待核实占用时不得启动绕过占用检查的旧版本，不自动降级数据库。
+- `ACCESS_SECRET_FILE` 指向两端分别注入、内容相同的密钥文件。建议 0400 和至少 32 个随机字节的无填充 Base64URL 编码。程序接受 32 至 128 个字母、数字、下划线或短横线，文件最多 256 字节，禁止链接或组和其他账号权限。Platform 未设置时关闭监听，显式错误会阻止启动。交付客户端必须配置。轮换前停签发并排空，替换两侧文件后重开。
+- `ACCESS_PORT` 默认 18091，仅直连 127.0.0.1。明文 HTTP 依赖受控端口归属。禁用请求头日志。契约见[同节点内部数据交付](接口文档.md#同节点内部数据交付)。
 
-复测使用上述隔离环境和 [测试镜像](test/integration/compute/runtime_test.go)。先确保镜像在本机可用，然后运行 `TEST_COMPUTE=1 TEST_FILE_LARGE=1 go test -count=1 -v ./test/integration/... -run 'TestAccess|TestStreamTree'`。交付协议见[中文接口](接口文档.md#同节点内部数据交付)。
+运行 `go build ./cmd/...` 核对构建。预置可信镜像后启动 Platform，验证用户端口的 /readyz。cmd/compute 是空骨架，没有常驻恢复、自动杀超时容器或提交入口。由可信应用调用包，跨进程安全传递票据由上层负责，测试专用子进程使用匿名管道。避免在命令行和环境中传票据。
+
+以下片段分属两端。owner 来自已认证本地用户，selection 类型为 Platform access.Selection。compute 为 internal/compute/access 的导入别名，rt 为 internal/compute/runtime。trustedImage 和 trustedArgs 均经业务方审核，不能从清单提取启动参数。
+
+```go
+ticket, err := service.Issue(ctx, owner, selection)
+if err != nil {
+    return err
+}
+// 仅把 ticket 交给可信调用方。
+```
+
+```go
+runner, err := compute.Open(ctx)
+if err != nil {
+    return err
+}
+defer runner.Close()
+key, err := runner.Run(ctx, ticket, rt.Spec{
+    Image: trustedImage, Argv: trustedArgs, Output: "answer",
+})
+if err != nil {
+    // 非空 key 也要保留，重连核查后再决定是否回收。
+    return err
+}
+result, err := runner.Local.OpenResult(key, "answer")
+if err != nil {
+    return err
+}
+if err := errors.Join(save(result), result.Close()); err != nil {
+    return err
+}
+return runner.Local.Cleanup(key)
+```
+
+每个实例最多四次并发 Run，启动准入额外核对同实例遗留容器。暂存写入串行，等待可取消。清单 15 秒、8 MiB，文件单次 10 分钟，每主机最多 4 条连接，禁用重定向、压缩和代理。服务端最多并发 8，请求体 4096 字节，读取准入 10 秒，写超时 10 分钟。两端使用 64 KiB 缓冲。成功、失败和取消均尝试 finish，独立上下文每次 3 秒，至多三次，间隔 100 和 200 毫秒。告警后以到期兜底，不重取或重执行。Run 在进程内控制主命令期限，取消或超时后另用 20 秒尝试停止、确认和移除。上例中 save 表示调用方确认结果已妥善保存。
+
+重连时用相同配置调用 compute.Open 或直接 rt.New。对照根下的运行目录与 List、Inspect，按原句柄逐项核实。preparing 且归属一致、无提交痕迹可显式 Cleanup。creating 表示可能已提交，未取得 ready 的唯一匹配候选只供观察和回收，不可启动。调用 `compute.Retire(ctx, runner.Local, key)` 前设有界上下文，确认可以停止。结果不明、找不到未知创建的候选、引擎不可达、身份冲突时隔离现场，禁止按名称删除。主控崩溃后不续接计时器，不承诺宿主或守护进程重启后续算。
+
+### 离线切换与回退
+
+1. 停止签发和新运行，保留旧版核查能力。用旧库只读查询 `SELECT id,state,expires_at,runtime_key,container_id FROM data_access WHERE state <> 'RELEASED'`，对照旧事件、占用视图、旧根 .access、容器完整 ID、标签及引擎。未认领的准备记录由旧版按旧规则到期。已认领和已许可的实例须用旧版核对、排空、确认终止和释放，不能用 TTL 推断死亡。无法证明时停止升级。
+2. 旧版导出保留结果并校验，停写停服，成套备份数据库、含扩展属性的 Storage、旧运行根和实例标识、部署配置及二进制。核对待处理上传与备份还原能力。保留原根和引擎身份，禁止复制运行根作为新实例。新版本只初始化独立空根，拒绝旧实例标记、额外根条目和旧 models 布局。给旧结果另留空间。
+3. 核对空查询后用上文命令按序补迁移。000007 在事务内独占锁旧表，仍有任何未释放记录时拒绝，回滚后交旧版核查。成功后删除旧协议事件和恢复字段，旧记录转为已关闭历史，需长期留存的事件以备份为准。新旧协议和库不可混用。
+4. 按下表迁移设置，联合更新 Platform 和可信调用程序。检查 /readyz、内部监听、镜像与新根，先在隔离环境复测再开放签发。回退前再次停签发、排空并核实所有新容器，导出结果。仅在无切换后写入或已另行完成一致性恢复核验时，成套还原原版数据库、对象区、运行根、配置和程序。禁止只降二进制或覆盖新增科研数据。
+
+| 原 COMPUTE_ 后缀 | 新后缀 | 升级规则 |
+| --- | --- | --- |
+| INPUT_BYTES、MODEL_BYTES | STAGE_FILE_BYTES | 缺项按 800000000 补齐，取较小值 |
+| INPUT_FILES、MODEL_FILES | STAGE_FILES | 缺项按 1000 补齐，取较小值作为所有副本总数 |
+| STAGE_RUN_BYTES、STAGE_TOTAL_BYTES、STAGE_TOTAL_FILES、STAGE_FREE_BYTES | 同名 | 保留原值，目录开销按统一树计入 |
+
+旧四个变量只要存在就拒绝加载，包括空值及新旧并存。先按以上规则核算，若另有更严格新上限继续取小值，再移除旧项。平台授权上限不会放宽计算预算。
+
+使用独立 TEST_DATABASE_URL、TEST_REDIS_ADDR 和按需的 TEST_REDIS_PASSWORD，执行 `TEST_COMPUTE=1 TEST_FILE_LARGE=1 go test -count=1 -v -timeout=30m ./...`，再加 `-race` 复跑。多进程交付、迁移和重连测试分别见 TestAccessProcess、TestDeliveryUpgrade 和 TestReconnectedLimit。

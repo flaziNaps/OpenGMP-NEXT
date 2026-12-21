@@ -9,22 +9,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
 )
 
-var keyPattern = regexp.MustCompile("^[a-z2-7]{26}$")
-var containerPattern = regexp.MustCompile("^[a-f0-9]{64}$")
-
 // Handler 只能挂在独立回环监听器上，业务签发不注册 HTTP 路由。
 func (s Service) Handler(secret string) http.Handler {
 	slots := make(chan struct{}, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != "POST" || len(secret) < 32 || subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get("X-Service-Key"))) != 1 {
+		if r.Method != "POST" || len(r.Header.Values("X-Service-Key")) != 1 || len(secret) < 32 || subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get("X-Service-Key"))) != 1 {
 			w.WriteHeader(403)
 			return
 		}
@@ -44,8 +40,20 @@ func (s Service) Handler(secret string) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		op := strings.TrimPrefix(r.URL.Path, "/internal/access/")
-		token, recovery := r.Header.Get("X-Access-Token"), r.Header.Get("X-Recovery")
+		op, ok := strings.CutPrefix(r.URL.Path, "/internal/access/")
+		if !ok || r.URL.RawQuery != "" {
+			w.WriteHeader(404)
+			return
+		}
+		if op != "manifest" && op != "file" && op != "finish" {
+			w.WriteHeader(404)
+			return
+		}
+		if len(r.Header.Values("X-Access-Token")) != 1 || len(r.Header.Get("X-Access-Token")) != 52 {
+			w.WriteHeader(403)
+			return
+		}
+		token := r.Header.Get("X-Access-Token")
 		var reply delivery.Reply
 		var err error
 		switch op {
@@ -68,22 +76,26 @@ func (s Service) Handler(secret string) http.Handler {
 				}
 				return
 			}
-		case "abandon", "claim", "grant", "status", "release":
-			if len(recovery) != 52 || !keyPattern.MatchString(q.Key) || ((op == "grant" || op == "release") && !containerPattern.MatchString(q.Container)) {
-				w.WriteHeader(403)
+		case "finish":
+			if q.File != "" {
+				w.WriteHeader(400)
 				return
 			}
-			reply, err = s.transition(ctx, op, q, token, recovery)
-		default:
-			w.WriteHeader(404)
-			return
+			err = s.close(ctx, q.ID, "digest=$2", digest(token))
+			if err == nil {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		if err != nil {
 			w.WriteHeader(403)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(reply)
+		// 禁用 HTML 转义，避免合法路径经转义后超出客户端清单字节预算。
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(reply)
 	})
 }
 

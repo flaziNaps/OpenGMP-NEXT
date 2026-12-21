@@ -2,14 +2,15 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
-	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/inputpath"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,7 +19,7 @@ type usage struct{ bytes, files int64 }
 type stagingBudget struct {
 	mu      sync.Mutex
 	used    usage
-	charged map[string]usage
+	charged map[string]*reservation
 }
 
 func (u *usage) add(n int64) error {
@@ -32,43 +33,25 @@ func (u *usage) add(n int64) error {
 
 func (b Staging) measure(s Spec) (usage, error) {
 	var u usage
-	for _, group := range []struct {
-		streams     map[string]Source
-		files       map[string][]byte
-		count, size int64
-	}{
-		{s.InputStreams, s.Inputs, b.Inputs, b.InputBytes}, {s.ModelStreams, s.Models, b.Models, b.ModelBytes},
-	} {
-		if int64(len(group.files)+len(group.streams)) > group.count {
+	if int64(len(s.Inputs)) > b.Files {
+		return u, ErrBudget
+	}
+	var paths inputpath.Paths
+	for name, src := range s.Inputs {
+		dirs, ok := paths.Add(name)
+		if !ok || !validID.MatchString(src.SHA256) || src.Open == nil {
+			return u, ErrInvalid
+		}
+		if src.Size > b.FileBytes || u.add(src.Size) != nil {
 			return u, ErrBudget
 		}
-		var paths delivery.Paths
-		for name, data := range group.files {
-			paths.Add(name)
-			if !filename.MatchString(name) {
-				return u, ErrInvalid
-			}
-			n := int64(len(data))
-			if n > group.size || u.add(n) != nil || u.bytes > b.RunBytes {
+		for range dirs {
+			if u.add(4096) != nil {
 				return u, ErrBudget
 			}
 		}
-		for name, src := range group.streams {
-			dirs, ok := paths.Add(name)
-			if !ok || len(src.SHA256) != 64 || src.Open == nil {
-				return u, ErrInvalid
-			}
-			if src.Size > group.size || u.add(src.Size) != nil {
-				return u, ErrBudget
-			}
-			for range dirs {
-				if u.add(4096) != nil {
-					return u, ErrBudget
-				}
-			}
-			if u.bytes > b.RunBytes {
-				return u, ErrBudget
-			}
+		if u.bytes > b.RunBytes {
+			return u, ErrBudget
 		}
 	}
 	return u, nil
@@ -78,29 +61,51 @@ func (b Staging) measure(s Spec) (usage, error) {
 // 降额允许观察和清理存量，禁止继续超额暂存。
 func (d *docker) recount() error {
 	b := &d.budget
-	b.charged = make(map[string]usage)
+	b.charged = make(map[string]*reservation)
+	// 上次若在移除记录后、同步根之前退出，先确认当前目录状态持久化。
+	if err := d.root.Sync(); err != nil {
+		return err
+	}
 	dirs, err := os.ReadDir(d.cfg.Root)
 	if err != nil {
 		return err
 	}
+	// 同一份副本可能仅剩清理记录，也可能两者并存。按句柄聚合后只扣一次。
+	keys := make(map[string]bool)
 	for _, entry := range dirs {
-		key := entry.Name()
-		if key == ".access" && entry.IsDir() {
+		name := entry.Name()
+		if name == ".runtime-"+d.cfg.Instance {
 			continue
 		}
-		if key == ".runtime-"+d.cfg.Instance {
-			continue
+		key, record := strings.CutPrefix(name, cleanupPrefix)
+		if !validKey.MatchString(key) || record == entry.IsDir() {
+			return ErrUnsafe
 		}
-		if !validKey.MatchString(key) || !entry.IsDir() {
+		keys[key] = keys[key] || record
+	}
+	for key, pending := range keys {
+		var intent *cleanupRecord
+		if pending {
+			var e error
+			intent, e = d.readCleanup(key)
+			if e != nil {
+				return e
+			}
+		}
+		target, err := d.directoryID(key)
+		if err != nil && !(pending && errors.Is(err, unix.ENOENT)) {
+			return err
+		}
+		if pending && err == nil && target != intent.Target {
 			return ErrUnsafe
 		}
 		var u usage
-		for _, group := range []string{"inputs", "models"} {
-			path := d.path(key, group)
-			st, err := os.Lstat(path)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+		if _, err := os.Lstat(d.path(key, "models")); !os.IsNotExist(err) {
+			return ErrUnsafe
+		}
+		const group = "inputs"
+		st, err := os.Lstat(d.path(key, group))
+		if !errors.Is(err, os.ErrNotExist) {
 			if err != nil {
 				return err
 			}
@@ -120,21 +125,33 @@ func (d *docker) recount() error {
 				return err
 			}
 		}
-		// 部分清理失败时，按原始预留和实际副本中的较大值计量。
-		data, e := os.ReadFile(d.path(key, "limits"))
-		if e == nil {
-			var a admission
-			if json.Unmarshal(data, &a) != nil {
+		// 部分清理保留原预算；残存内容多于记录说明证据不一致。
+		if pending {
+			if u.bytes > intent.Bytes || u.files > intent.Files {
 				return ErrUnsafe
 			}
-			u.bytes = max(u.bytes, a.StageBytes)
-			u.files = max(u.files, a.StageFiles)
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return e
+			u = usage{intent.Bytes, intent.Files}
+		} else {
+			a, e := d.admission(key)
+			if e == nil {
+				if a.StageBytes < 0 || a.StageFiles < 0 {
+					return ErrUnsafe
+				}
+				u.bytes = max(u.bytes, a.StageBytes)
+				u.files = max(u.files, a.StageFiles)
+			} else if errors.Is(e, os.ErrNotExist) {
+				if !d.preparing(key) {
+					return fmt.Errorf("%w: 句柄 %s 缺少预算和清理凭据", ErrUnsafe, key)
+				}
+			} else {
+				return e
+			}
 		}
 		if err = b.charge(key, u, math.MaxInt64, math.MaxInt64); err != nil {
 			return err
 		}
+		b.charged[key].target = target
+		b.charged[key].intent = intent
 	}
 	return nil
 }
@@ -148,7 +165,7 @@ func (b *stagingBudget) charge(key string, u usage, maxBytes, maxFiles int64) er
 	}
 	b.used.bytes += u.bytes
 	b.used.files += u.files
-	b.charged[key] = u
+	b.charged[key] = &reservation{usage: u}
 	return nil
 }
 
@@ -188,45 +205,43 @@ func (b Staging) CheckSpace(size, entries, blockSize int64, available, inodes ui
 
 // 将空间检查、额度预留和副本落盘串行化，引擎请求不持有预算锁。
 func (d *docker) prepare(ctx context.Context, key string, s Spec, r Resources, u usage) error {
+	// 等待上一批流时仍可取消，避免阻塞授权关闭。
+	select {
+	case d.staging <- struct{}{}:
+		defer func() { <-d.staging }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	b := &d.budget
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := d.space(u); err != nil {
 		return err
 	}
-	if err := b.charge(key, u, d.cfg.Stage.TotalBytes, d.cfg.Stage.TotalFiles); err != nil {
+	b.mu.Lock()
+	err := b.charge(key, u, d.cfg.Stage.TotalBytes, d.cfg.Stage.TotalFiles)
+	b.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	dir := filepath.Join(d.cfg.Root, key)
 	if err := os.Mkdir(dir, 0700); err != nil {
+		b.mu.Lock()
 		b.release(key)
+		b.mu.Unlock()
 		return err
+	}
+	target, err := d.directoryID(key)
+	if err != nil {
+		return err
+	}
+	b.lookup(key).target = target
+	if err := os.WriteFile(d.path(key, "preparing"), []byte(d.owner), 0600); err != nil {
+		return errors.Join(err, d.discard(key))
 	}
 	if err := d.stage(ctx, dir, s, r, u); err != nil {
-		return errors.Join(err, d.discardLocked(key))
+		return errors.Join(err, d.discard(key))
 	}
 	return nil
-}
-
-func (d *docker) discardLocked(key string) error {
-	// 先处理副本，失败时保留身份与清理凭据以便重试。
-	for _, group := range []string{"inputs", "models", "outputs"} {
-		if err := os.RemoveAll(d.path(key, group)); err != nil {
-			return err
-		}
-	}
-	if err := os.RemoveAll(filepath.Join(d.cfg.Root, key)); err != nil {
-		return err
-	}
-	d.budget.release(key)
-	return nil
-}
-
-func (d *docker) discard(key string) error {
-	d.budget.mu.Lock()
-	defer d.budget.mu.Unlock()
-	return d.discardLocked(key)
 }

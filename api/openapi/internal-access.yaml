@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: OpenGMP-Next 同节点内部交付
-  version: 1.0.0
+  version: 2.0.0
   description: 仅限可信 Compute 主动访问，严禁挂载到用户路由。签发和撤销只存在于 Platform 业务层。
 servers:
   - url: http://127.0.0.1:18091/internal/access
@@ -18,18 +18,18 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [state, entries]
+                required: [entries]
                 properties:
-                  state: {type: string, enum: [PREPARING]}
                   entries:
                     type: array
+                    minItems: 1
                     maxItems: 2000
                     items:
                       type: object
                       required: [file_id, path, size, sha256]
                       properties:
                         file_id: {type: string, format: uuid}
-                        path: {type: string, description: 以 inputs/ 或 models/ 开头的完整相对路径}
+                        path: {type: string, description: 相对 /inputs 的目标，首段为 files、datasets 或 models}
                         size: {type: integer, format: int64, minimum: 0}
                         sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
         default: {$ref: '#/components/responses/Error'}
@@ -42,12 +42,12 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - {$ref: '#/components/schemas/Access'}
-                - type: object
-                  required: [file_id]
-                  properties:
-                    file_id: {type: string, format: uuid}
+              type: object
+              additionalProperties: false
+              required: [id, file_id]
+              properties:
+                id: {type: string, format: uuid}
+                file_id: {type: string, format: uuid}
       responses:
         '200':
           description: 不支持范围读取，调用方必须验证长度与摘要
@@ -55,97 +55,30 @@ paths:
             application/octet-stream:
               schema: {type: string, format: binary}
         default: {$ref: '#/components/responses/Error'}
-  /claim:
+  /finish:
     post:
-      summary: 暂存前唯一认领
-      security: [{ServiceKey: [], Recovery: [], AccessToken: []}]
-      requestBody: {$ref: '#/components/requestBodies/Binding'}
+      summary: 幂等结束源读取授权，已准入的流可读完
+      security: [{ServiceKey: [], AccessToken: []}]
+      requestBody: {$ref: '#/components/requestBodies/Access'}
       responses:
-        '200': {$ref: '#/components/responses/State'}
-        default: {$ref: '#/components/responses/Error'}
-  /grant:
-    post:
-      summary: 原子授予执行许可
-      security: [{ServiceKey: [], Recovery: [], AccessToken: []}]
-      requestBody: {$ref: '#/components/requestBodies/Container'}
-      responses:
-        '200': {$ref: '#/components/responses/State'}
-        default: {$ref: '#/components/responses/Error'}
-  /status:
-    post:
-      summary: 核对绑定和状态
-      security: [{ServiceKey: [], Recovery: []}]
-      requestBody: {$ref: '#/components/requestBodies/Binding'}
-      responses:
-        '200': {$ref: '#/components/responses/State'}
-        default: {$ref: '#/components/responses/Error'}
-  /abandon:
-    post:
-      summary: 封闭未创建的尝试
-      security: [{ServiceKey: [], Recovery: []}]
-      requestBody: {$ref: '#/components/requestBodies/Binding'}
-      responses:
-        '200': {$ref: '#/components/responses/State'}
-        default: {$ref: '#/components/responses/Error'}
-  /release:
-    post:
-      summary: 确认原容器已删除后解除占用
-      security: [{ServiceKey: [], Recovery: []}]
-      requestBody: {$ref: '#/components/requestBodies/Container'}
-      responses:
-        '200': {$ref: '#/components/responses/State'}
+        '204':
+          description: 已关闭，记录清理前可凭原票重试。此响应不代表执行许可。
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     ServiceKey: {type: apiKey, in: header, name: X-Service-Key}
     AccessToken: {type: apiKey, in: header, name: X-Access-Token}
-    Recovery: {type: apiKey, in: header, name: X-Recovery}
-  schemas:
-    Access:
-      type: object
-      required: [id]
-      properties:
-        id: {type: string, format: uuid}
-    Binding:
-      allOf:
-        - {$ref: '#/components/schemas/Access'}
-        - type: object
-          required: [key]
-          properties:
-            key: {type: string, pattern: '^[a-z2-7]{26}$'}
-    Container:
-      allOf:
-        - {$ref: '#/components/schemas/Binding'}
-        - type: object
-          required: [container]
-          properties:
-            container: {type: string, pattern: '^[0-9a-f]{64}$'}
   requestBodies:
     Access:
       required: true
       content:
         application/json:
-          schema: {$ref: '#/components/schemas/Access'}
-    Binding:
-      required: true
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Binding'}
-    Container:
-      required: true
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Container'}
-  responses:
-    State:
-      description: 持久状态，UNRELATED 仅表示放弃请求与现有绑定不同
-      content:
-        application/json:
           schema:
             type: object
-            required: [state]
+            required: [id]
+            additionalProperties: false
             properties:
-              state: {type: string, enum: [PREPARING, GRANTED, RELEASED, UNRELATED]}
-              container: {type: string, pattern: '^[0-9a-f]{64}$'}
+              id: {type: string, format: uuid}
+  responses:
     Error:
       description: 400 请求不合法，403 拒绝或无法核实，404 未知操作，429 并发满，503 对象不可用。无敏感正文。

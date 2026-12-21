@@ -18,15 +18,16 @@ import (
 )
 
 type docker struct {
-	cfg    Config
-	engine string
-	budget stagingBudget
-	api    *client.Client
-	root   *os.File
-	owner  string
-	life   sync.RWMutex
-	closed bool
-	locks  sync.Map
+	cfg               Config
+	engine            string
+	budget            stagingBudget
+	api               *client.Client
+	root              *os.File
+	owner             string
+	life              sync.RWMutex
+	closed            bool
+	locks             sync.Map
+	staging, starting chan struct{}
 }
 
 // New 验证本机引擎能力并独占专用目录，不修改已运行的容器。
@@ -39,7 +40,7 @@ func New(ctx context.Context, c Config) (Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &docker{api: api, cfg: c}
+	d := &docker{api: api, cfg: c, staging: make(chan struct{}, 1), starting: make(chan struct{}, 1)}
 	if err = d.check(ctx); err != nil {
 		api.Close()
 		return nil, err
@@ -132,14 +133,14 @@ func (d *docker) acquire() error {
 		if e != nil && !errors.Is(e, io.EOF) {
 			return e
 		}
-		data = []byte(rand.Text())
+		data = []byte("v2-" + rand.Text())
 		if err = os.WriteFile(marker, data, 0600); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	if !filename.Match(data) {
+	if !strings.HasPrefix(string(data), "v2-") || !filename.Match(data) {
 		return ErrUnsafe
 	}
 	var st unix.Stat_t

@@ -3,7 +3,6 @@ package runtime
 import (
 	"bytes"
 	"context"
-
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,6 +19,19 @@ var validKey = regexp.MustCompile("^[a-z2-7]{26}$")
 
 // 不排队等待状态变换，避免过期请求在另一次执行结束后生效。
 func (d *docker) lock(key string) (func(), error) {
+	unlock, err := d.lockKey(key)
+	if err != nil {
+		return nil, err
+	}
+	// 清理开始后，不能再通过旧 Prepared 或其他状态变换重用该句柄。
+	if r := d.budget.lookup(key); r != nil && (r.cleaning || r.intent != nil) {
+		unlock()
+		return nil, ErrState
+	}
+	return unlock, nil
+}
+
+func (d *docker) lockKey(key string) (func(), error) {
 	if !validKey.MatchString(key) {
 		return nil, ErrUnsafe
 	}
@@ -84,6 +96,9 @@ func (d *docker) inspect(ctx context.Context, key string) (State, error) {
 	}
 	pending := id == ""
 	if pending {
+		if data, e := os.ReadFile(d.path(key, "creating")); e != nil || string(data) != d.owner {
+			return State{}, ErrUnknown
+		}
 		id, err = d.candidate(ctx, key)
 		if err != nil {
 			return State{}, err
@@ -197,6 +212,36 @@ func (d *docker) Start(ctx context.Context, key string) error {
 	if err != nil || !bytes.Equal(actual, expected) {
 		return errors.Join(ErrUnsafe, err)
 	}
+	// 只串行化启动准入和提交。重连后计入本实例遗留进程及已提交但状态未明的启动。
+	select {
+	case d.starting <- struct{}{}:
+		defer func() { <-d.starting }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	list, err := d.api.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return err
+	}
+	active := 0
+	for _, item := range list.Items {
+		if item.Labels[ownerLabel] != d.owner || item.State == "exited" || item.State == "dead" {
+			continue
+		}
+		k := item.Labels[keyLabel]
+		if !validKey.MatchString(k) {
+			return ErrUnsafe
+		}
+		if item.State == "created" {
+			if _, e := os.Lstat(d.path(k, "started")); os.IsNotExist(e) {
+				continue
+			}
+		}
+		active++
+		if active >= MaxRunning {
+			return ErrBusy
+		}
+	}
 	// 即使启动响应丢失也不重放主进程。
 	f, err := os.OpenFile(d.path(key, "started"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -265,10 +310,15 @@ func (d *docker) absent(ctx context.Context, key, id string) error {
 	if err != nil || a.Engine == "" {
 		return errors.Join(ErrUnknown, err)
 	}
+	return d.confirmAbsent(ctx, key, id)
+}
+
+// 清理重试时原 limits 可能已删除，调用方须先核验根外记录中的引擎绑定。
+func (d *docker) confirmAbsent(ctx context.Context, key, id string) error {
 	if err := d.check(ctx); err != nil {
 		return errors.Join(ErrUnknown, err)
 	}
-	_, err = d.api.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	_, err := d.api.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err == nil {
 		return ErrState
 	}
@@ -326,48 +376,4 @@ func (d *docker) Remove(ctx context.Context, key string) error {
 		return err
 	}
 	return os.WriteFile(d.path(key, "removed"), []byte(id), 0600)
-}
-
-// AbortStage 只供持有引擎调用前持久化记录的管理者清理未交付的副本。
-func AbortStage(ctx context.Context, r Runtime, key string) error {
-	d, ok := r.(*docker)
-	if !ok {
-		return ErrUnsafe
-	}
-	unlock, e := d.lock(key)
-	if e != nil {
-		return e
-	}
-	defer unlock()
-	for _, name := range []string{"ready", "observed", "started"} {
-		if _, e := os.Lstat(d.path(key, name)); !os.IsNotExist(e) {
-			return ErrUnsafe
-		}
-	}
-	if id, e := d.candidate(ctx, key); e != nil || id != "" {
-		return ErrUnknown
-	}
-	return d.discard(key)
-}
-
-// RemovedID 核对已记录的完整身份，防止上层错误关联另一个容器。
-func RemovedID(r Runtime, key string) (string, error) {
-	d, ok := r.(*docker)
-	if !ok {
-		return "", ErrUnsafe
-	}
-	unlock, e := d.lock(key)
-	if e != nil {
-		return "", e
-	}
-	defer unlock()
-	id, e := d.recorded(key)
-	if e != nil {
-		return "", e
-	}
-	b, e := os.ReadFile(d.path(key, "removed"))
-	if e != nil || string(b) != id || id == "" {
-		return "", ErrUnsafe
-	}
-	return id, nil
 }

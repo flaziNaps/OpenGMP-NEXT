@@ -43,21 +43,6 @@ func lockDataset(ctx context.Context, tx pgx.Tx, owner, id string) error {
 	return tx.QueryRow(ctx, "SELECT 1 FROM datasets"+active+" FOR UPDATE", owner, id).Scan(&one)
 }
 
-// 与签发共用数据集锁，等待后重查活跃占用。普通项目引用只限制删除。
-func lockUnoccupied(ctx context.Context, tx pgx.Tx, r request) error {
-	if err := lockDataset(ctx, tx, r.owner, r.id); err != nil {
-		return err
-	}
-	var occupied bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM occupied_assets WHERE dataset_id=$1::text::uuid)", r.id).Scan(&occupied); err != nil {
-		return err
-	}
-	if occupied {
-		return referenced
-	}
-	return nil
-}
-
 func checkUnreferenced(ctx context.Context, tx pgx.Tx, id string) error {
 	var linked bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_datasets WHERE dataset_id=$1::text::uuid)", id).Scan(&linked); err != nil {

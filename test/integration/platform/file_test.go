@@ -354,6 +354,7 @@ func TestFileStreaming(t *testing.T) {
 		t.Skip("set TEST_FILE_LARGE=1")
 	}
 	const size = 800000000
+	defer measureRSS(t, size, 0)()
 	f := filesApp(t, func(c *config.File) { c.MaxSize = size; c.Quota = size; c.Timeout = time.Minute * 3 })
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)

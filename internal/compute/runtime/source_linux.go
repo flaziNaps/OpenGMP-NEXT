@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,9 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
-	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/inputpath"
 	"golang.org/x/sys/unix"
 )
 
@@ -19,6 +21,12 @@ type Source struct {
 	Size   int64
 	SHA256 string
 	Open   func(context.Context) (io.ReadCloser, error)
+}
+
+// Bytes 为少量内存数据构造可重复打开的来源，调用方须保持数据不变。
+func Bytes(data []byte) Source {
+	sum := sha256.Sum256(data)
+	return Source{Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Open: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }}
 }
 
 // VerifyTo 最多写入声明长度，额外探测一个字节以识别超长流。
@@ -48,7 +56,13 @@ func (s Source) VerifyTo(ctx context.Context, w io.Writer) error {
 }
 
 func stageSources(ctx context.Context, root string, sources map[string]Source, left *usage) error {
-	for name, source := range sources {
+	names := make([]string, 0, len(sources))
+	for name := range sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		source := sources[name]
 		parts := strings.Split(name, "/")
 		dir := root
 		for _, part := range parts[:len(parts)-1] {
@@ -86,7 +100,7 @@ func stageSources(ctx context.Context, root string, sources map[string]Source, l
 // walkGroup 同一套遍历用于挂载核验与重启计量，不跟随任何链接或跨越挂载点。
 func (d *docker) walkGroup(key, base string, visit func(string, unix.Stat_t) error) error {
 	root := d.path(key, base)
-	var paths delivery.Paths
+	var paths inputpath.Paths
 	dirs := 0
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, e error) error {
 		if e != nil {
@@ -110,7 +124,7 @@ func (d *docker) walkGroup(key, base string, visit func(string, unix.Stat_t) err
 		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 			if rel != "." {
 				dirs++
-				var dp delivery.Paths
+				var dp inputpath.Paths
 				if _, ok := dp.Add(rel + "/_"); !ok || dirs > 4096 || base == "outputs" {
 					return ErrUnsafe
 				}

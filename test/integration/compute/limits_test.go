@@ -8,6 +8,7 @@ import (
 	"time"
 
 	rt "github.com/flaziNaps/OpenGMP-NEXT/internal/compute/runtime"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -48,7 +49,7 @@ func TestIsolation(t *testing.T) {
 	t.Log(exec(t, r, k, `import os,ctypes,errno
 assert os.getuid()==65532 and not os.path.exists('/var/run/docker.sock')
 assert os.listdir('/sys/class/net')==['lo']
-for path in ['/inputs/x','/models/power','/bad','/outputs/z']:
+for path in ['/inputs/x','/inputs/power','/bad','/outputs/z']:
  try: open(path,'w')
  except OSError: pass
  else: raise AssertionError(path)
@@ -178,6 +179,47 @@ func TestInterrupt(t *testing.T) {
 				t.Fatal(s)
 			}
 			t.Log(name, s.Status, s.ExitCode)
+		})
+	}
+}
+
+// TestGuardMismatch 在独立测试容器中改变实际 PID 限制，验证主命令和 Exec 均未写入。
+func TestGuardMismatch(t *testing.T) {
+	for _, phase := range []string{"main", "exec"} {
+		t.Run(phase, func(t *testing.T) {
+			c := config(t)
+			r := open(t, c)
+			ctx := t.Context()
+			const write = "open('/outputs/y','w').write('ran')"
+			code := write
+			if phase == "exec" {
+				code = idle
+			}
+			k, e := r.Create(ctx, spec(code))
+			must(t, e)
+			defer func() { must(t, r.Stop(ctx, k)); finish(t, r, k) }()
+			if phase == "exec" {
+				must(t, r.Start(ctx, k))
+				exec(t, r, k, "pass", 0)
+			}
+			pids := c.Default.PIDs + 1
+			_, e = engine(t).ContainerUpdate(ctx, state(t, r, k).ID, client.ContainerUpdateOptions{Resources: &container.Resources{PidsLimit: &pids}})
+			must(t, e)
+			var out string
+			if phase == "main" {
+				must(t, r.Start(ctx, k))
+				s, e := r.Wait(ctx, k)
+				must(t, e)
+				if s.ExitCode != 125 {
+					t.Fatal(s)
+				}
+				out = logs(t, r, k)
+			} else {
+				out = exec(t, r, k, write, 125)
+			}
+			if !strings.Contains(out, "guard rejected") || read(t, r, k) != "" {
+				t.Fatal(out)
+			}
 		})
 	}
 }
