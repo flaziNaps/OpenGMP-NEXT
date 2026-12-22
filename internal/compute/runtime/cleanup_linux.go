@@ -22,6 +22,8 @@ type reservation struct {
 	target             directoryIdentity
 	intent             *cleanupRecord
 	cleaning, unlinked bool
+	unclaimed          bool
+	handoffUncertain   bool // 撤销与补偿均报错，磁盘可能显示已交付。
 }
 
 func (b *stagingBudget) lookup(key string) *reservation {
@@ -40,6 +42,7 @@ type cleanupRecord struct {
 	Owner, Engine, Key, RemovedID string
 	Target                        directoryIdentity
 	Bytes, Files                  int64
+	Unclaimed                     bool `json:",omitempty"`
 }
 
 func (d *docker) directoryID(key string) (directoryIdentity, error) {
@@ -135,7 +138,7 @@ func (d *docker) beginCleanup(key, id string) error {
 		return errors.Join(ErrUnsafe, err)
 	}
 	r.cleaning = true
-	rec := &cleanupRecord{Owner: d.owner, Engine: d.engine, Key: key, RemovedID: id, Target: target, Bytes: r.bytes, Files: r.files}
+	rec := &cleanupRecord{Owner: d.owner, Engine: d.engine, Key: key, RemovedID: id, Target: target, Bytes: r.bytes, Files: r.files, Unclaimed: r.unclaimed}
 	if err = d.publishCleanup(rec); err != nil {
 		return err
 	}

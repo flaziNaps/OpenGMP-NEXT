@@ -137,6 +137,11 @@ func (d *docker) Cleanup(key string) error {
 		return err
 	}
 	defer unlock()
+	return d.cleanupLocked(key)
+}
+
+// 调用者持有句柄锁或独占生命周期锁，不能在 Close 内重新进入读锁。
+func (d *docker) cleanupLocked(key string) error {
 	r := d.budget.lookup(key)
 	if r == nil {
 		// 只有确实没有未结算占用且目标不存在时，才是幂等重试。

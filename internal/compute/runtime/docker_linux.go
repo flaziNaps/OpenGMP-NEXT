@@ -28,6 +28,7 @@ type docker struct {
 	closed            bool
 	locks             sync.Map
 	staging, starting chan struct{}
+	unfinished        string // 已发布但尚未交接的句柄，仅在 staging 内恢复。
 	pending           string // 仅在持有 staging 时读写，指向尚未结算的预留。
 }
 
@@ -168,6 +169,16 @@ func (d *docker) Close() error {
 	defer d.life.Unlock()
 	if d.closed {
 		return nil
+	}
+	// 仅处理当前进程确定未交付且补偿未确认的那一项。失败时保留
+	// 根锁和内存责任，调用方可在故障解除后重试 Close 或 Prepare。
+	if key := d.unfinished; key != "" {
+		if r := d.budget.lookup(key); r != nil && r.handoffUncertain {
+			if err := d.cleanupLocked(key); err != nil {
+				return err
+			}
+			d.unfinished = ""
+		}
 	}
 	d.closed = true
 	var err error

@@ -312,31 +312,51 @@ func TestCleanupAdmission(t *testing.T) {
 
 // TestDiscardRollback 将部分传输失败与根不可写叠加，重连仍须保留整批预留。
 func TestDiscardRollback(t *testing.T) {
-	c := tiny(t)
-	r := open(t, c)
-	s := spec(idle)
-	src := s.Inputs["power"]
-	src.Open = func(context.Context) (io.ReadCloser, error) {
-		if e := os.Chmod(c.Root, 0500); e != nil {
-			return nil, e
-		}
-		return nil, io.ErrUnexpectedEOF
+	for _, mode := range []string{"same", "reopen", "known"} {
+		t.Run(mode, func(t *testing.T) {
+			c := tiny(t)
+			r := open(t, c)
+			s := spec(idle)
+			src := s.Inputs["power"]
+			src.Open = func(context.Context) (io.ReadCloser, error) {
+				if e := os.Chmod(c.Root, 0500); e != nil {
+					return nil, e
+				}
+				return nil, io.ErrUnexpectedEOF
+			}
+			s.Inputs["power"] = src
+			failed, e := r.Prepare(t.Context(), s)
+			must(t, os.Chmod(c.Root, 0700))
+			if failed != nil || !errors.Is(e, io.ErrUnexpectedEOF) || !errors.Is(e, unix.EACCES) {
+				t.Fatal(failed, e)
+			}
+			list, e := r.List(t.Context())
+			must(t, e)
+			if len(list) != 0 {
+				t.Fatal(list)
+			}
+			if mode != "same" {
+				must(t, r.Close())
+				r = open(t, c)
+			}
+			if mode == "known" {
+				keys, e := filepath.Glob(c.Root + "/[a-z2-7]*")
+				must(t, e)
+				if len(keys) != 1 {
+					t.Fatal(keys)
+				}
+				assertSettled(t, r, c, filepath.Base(keys[0]))
+				return
+			}
+			p := cleanupTarget(t, r, "preparing", spec(idle))
+			noRoom(t, r, spec(idle))
+			must(t, r.Cleanup(p.Key()))
+			next := cleanupTarget(t, r, "preparing", spec(idle))
+			must(t, r.Cleanup(p.Key()))
+			noRoom(t, r, spec(idle))
+			must(t, r.Cleanup(next.Key()))
+		})
 	}
-	s.Inputs["power"] = src
-	_, e := r.Prepare(t.Context(), s)
-	must(t, os.Chmod(c.Root, 0700))
-	if !errors.Is(e, io.ErrUnexpectedEOF) || !errors.Is(e, unix.EACCES) {
-		t.Fatal(e)
-	}
-	keys, e := filepath.Glob(c.Root + "/[a-z2-7]*")
-	must(t, e)
-	if len(keys) != 1 {
-		t.Fatal(keys)
-	}
-	must(t, r.Close())
-	r = open(t, c)
-	noRoom(t, r, spec(idle))
-	assertSettled(t, r, c, filepath.Base(keys[0]))
 }
 
 // TestCleanupEvidence 在本轮专用根中替换证据或目录，任何冲突均须保留新结果。

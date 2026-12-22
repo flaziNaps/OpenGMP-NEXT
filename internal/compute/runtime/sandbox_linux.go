@@ -143,6 +143,13 @@ func (d *docker) Prepare(ctx context.Context, s Spec) (*Prepared, error) {
 	if img.Config == nil || len(img.Config.Volumes) > 0 {
 		return nil, ErrUnsafe
 	}
+	// 等待上一批流时仍可取消，避免阻塞授权关闭。
+	select {
+	case d.staging <- struct{}{}:
+		defer func() { <-d.staging }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	key := strings.ToLower(rand.Text())
 	// 防止检查或清理与同一份未完成的暂存并发。
 	if _, busy := d.locks.LoadOrStore(key, true); busy {
@@ -158,16 +165,19 @@ func (d *docker) Prepare(ctx context.Context, s Spec) (*Prepared, error) {
 		err = os.WriteFile(d.path(key, "mounts"), identity, 0600)
 	}
 	if err != nil {
-		return nil, errors.Join(ErrUnsafe, err, d.discard(key))
+		return nil, errors.Join(ErrUnsafe, err, d.abortPreparation(key))
 	}
 	h, err := host(d.cfg, r, dir, s.Output)
 	if err != nil {
-		return nil, errors.Join(err, d.discard(key))
+		return nil, errors.Join(err, d.abortPreparation(key))
 	}
 	cfg := &container.Config{Image: img.ID, User: user, WorkingDir: "/workspace", Entrypoint: []string{""}, Cmd: command(d.cfg, r, s.Argv), NetworkDisabled: true,
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{ownerLabel: d.owner, keyLabel: key}}
 	if err = ctx.Err(); err != nil {
-		return nil, errors.Join(err, d.discard(key))
+		return nil, errors.Join(err, d.abortPreparation(key))
+	}
+	if err = d.handoff(key); err != nil {
+		return nil, errors.Join(err, d.abortPreparation(key))
 	}
 	return &Prepared{d, key, client.ContainerCreateOptions{Name: "ogmp-" + key, Config: cfg, HostConfig: h}}, nil
 }

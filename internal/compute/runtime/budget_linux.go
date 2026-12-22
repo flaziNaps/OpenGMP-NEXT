@@ -155,6 +155,9 @@ func (d *docker) recount() error {
 		}
 		b.charged[key].target = target
 		b.charged[key].intent = intent
+		if err := d.restoreResponsibility(key, b.charged[key]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -208,16 +211,15 @@ func (b Staging) CheckSpace(size, entries, blockSize int64, available, inodes ui
 
 // 将空间检查、额度预留和副本落盘串行化，引擎请求不持有预算锁。
 func (d *docker) prepare(ctx context.Context, key string, s Spec, r Resources, u usage) error {
-	// 等待上一批流时仍可取消，避免阻塞授权关闭。
-	select {
-	case d.staging <- struct{}{}:
-		defer func() { <-d.staging }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 	b := &d.budget
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if d.unfinished != "" {
+		if err := d.Cleanup(d.unfinished); err != nil {
+			return err
+		}
+		d.unfinished = ""
 	}
 	if d.pending != "" {
 		if err := d.recoverPreparation(); err != nil {
@@ -250,7 +252,16 @@ func (d *docker) prepare(ctx context.Context, key string, s Spec, r Resources, u
 		return errors.Join(err, d.recoverPreparation())
 	}
 	if err := d.stage(ctx, dir, s, u); err != nil {
-		return errors.Join(err, d.discard(key))
+		return errors.Join(err, d.abortPreparation(key))
 	}
+	return nil
+}
+
+// 仅在持有 staging 和本次句柄锁时调用。失败时由下一次准入重试。
+func (d *docker) abortPreparation(key string) error {
+	if err := d.discard(key); err != nil {
+		return err
+	}
+	d.unfinished = ""
 	return nil
 }

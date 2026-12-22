@@ -2,8 +2,11 @@ package compute
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	process "os/exec"
 	"path/filepath"
@@ -29,6 +32,16 @@ func failPrepare(t *testing.T, r rt.Runtime, syscalls ...uint32) {
 			action = unix.SECCOMP_RET_KILL_PROCESS
 		}
 		for _, nr := range syscalls {
+			// 仅拦截凭据的独占创建，允许子进程加载动态库和读取运行时配置。
+			if nr == unix.SYS_OPENAT {
+				filter = append(filter,
+					unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: nr, Jf: 3},
+					unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 16 + 2*8},
+					unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, K: unix.O_EXCL, Jf: 1},
+					unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: action},
+					unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS})
+				continue
+			}
 			filter = append(filter,
 				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: nr, Jf: 1},
 				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: action})
@@ -326,4 +339,105 @@ func TestPrepareACL(t *testing.T) {
 	p := cleanupTarget(t, r, "preparing", spec(idle))
 	check()
 	must(t, r.Cleanup(p.Key()))
+}
+
+// 复现旧版在写入根记录和默认 ACL 后、执行 mkdir 前退出的现场。
+type legacyPreparation struct {
+	Owner, Engine, Key string
+	Bytes, Files       int64
+	Target             struct {
+		Inode uint64
+		Born  unix.StatxTimestamp
+	}
+}
+
+func (p legacyPreparation) birthACL() []byte {
+	sum := sha256.Sum256([]byte(p.Owner + "\x00" + p.Engine + "\x00" + p.Key))
+	// Linux POSIX ACL xattr v2，头和各项均为小端。
+	b := binary.LittleEndian.AppendUint32(nil, 2)
+	entry := func(tag, perm uint16, id uint32) {
+		b = binary.LittleEndian.AppendUint16(b, tag)
+		b = binary.LittleEndian.AppendUint16(b, perm)
+		b = binary.LittleEndian.AppendUint32(b, id)
+	}
+	const undefined = ^uint32(0)
+	entry(1, 7, undefined)
+	for i := range uint32(5) {
+		entry(2, 0, (i+1)<<28|binary.LittleEndian.Uint32(sum[4*i:])>>4)
+	}
+	entry(4, 0, undefined)
+	entry(16, 0, undefined)
+	entry(32, 0, undefined)
+	return b
+}
+
+func storePreparation(t *testing.T, path string, p legacyPreparation) {
+	t.Helper()
+	data, e := json.Marshal(p)
+	must(t, e)
+	sum := sha256.Sum256(data)
+	must(t, unix.Setxattr(path, "user.opengmp.prepare", append(data, sum[:]...), 0))
+}
+
+// TestPrepareLegacy 检查自然继承旧 ACL 的外部目录，以及两份摘要有效但额度冲突的记录。
+func TestPrepareLegacy(t *testing.T) {
+	for _, mode := range []uint32{0700, 01700} {
+		for _, conflict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%o/conflict=%t", mode, conflict), func(t *testing.T) {
+				c := tiny(t)
+				r := open(t, c)
+				current := cleanupTarget(t, r, "preparing", spec(idle))
+				var p legacyPreparation
+				data, e := os.ReadFile(filepath.Join(c.Root, current.Key(), "limits"))
+				must(t, e)
+				must(t, json.Unmarshal(data, &p))
+				must(t, r.Cleanup(current.Key()))
+				must(t, r.Close())
+				p.Bytes, p.Files = 4, 2
+				storePreparation(t, c.Root, p)
+				must(t, unix.Setxattr(c.Root, "system.posix_acl_default", p.birthACL(), 0))
+				slot := filepath.Join(c.Root, ".prepare")
+				must(t, unix.Mkdir(slot, mode))
+				var before, after unix.Statx_t
+				stat := func(st *unix.Statx_t) {
+					must(t, unix.Statx(unix.AT_FDCWD, slot, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, st))
+				}
+				stat(&before)
+				if conflict {
+					p.Target.Inode, p.Target.Born = before.Ino, before.Btime
+					p.Bytes = 77
+					storePreparation(t, slot, p)
+				}
+				if x, e := rt.New(t.Context(), c); e == nil {
+					x.Close()
+					t.Error("错误接管旧现场")
+				}
+				stat(&after)
+				if before.Ino != after.Ino || before.Btime != after.Btime || before.Mode != after.Mode {
+					t.Fatal("原目录变化")
+				}
+			})
+		}
+	}
+}
+
+// TestPrepareHandoff 验证成功交接的准备可以重连发现，仅显式放弃才能释放占用。
+func TestPrepareHandoff(t *testing.T) {
+	c := tiny(t)
+	r := open(t, c)
+	p := cleanupTarget(t, r, "preparing", spec(idle))
+	must(t, r.Close())
+	r = open(t, c)
+	keys, e := r.PreparedKeys()
+	must(t, e)
+	if len(keys) != 1 || keys[0] != p.Key() {
+		t.Fatal(keys)
+	}
+	noRoom(t, r, spec(idle))
+	assertSettled(t, r, c, keys[0])
+	keys, e = r.PreparedKeys()
+	must(t, e)
+	if len(keys) != 0 {
+		t.Fatal(keys)
+	}
 }

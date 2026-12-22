@@ -11,13 +11,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// staging 串行化准备，根锁跨进程独占。只有这个槽位允许自动回收，
-// 发布后的句柄即便还没有创建容器，也只能由调用方显式清理。
+// staging 串行化准备，根锁跨进程独占。发布与交接之间仍由 Runtime 收尾。
 const (
 	prepareSlot = ".prepare"
 	prepareAttr = "user.opengmp.prepare"
 	defaultACL  = "system.posix_acl_default"
-	accessACL   = "system.posix_acl_access"
 )
 
 type preparation struct {
@@ -25,6 +23,9 @@ type preparation struct {
 	Bytes, Files       int64
 	Target             directoryIdentity
 	PreviousACL        []byte
+	Birth              *birthHandle `json:",omitempty"`
+	Provisional        bool         `json:",omitempty"`
+	Unclaimed          bool         `json:",omitempty"`
 }
 
 func attribute(f *os.File, name string) ([]byte, error) {
@@ -39,7 +40,7 @@ func attribute(f *os.File, name string) ([]byte, error) {
 	return buf[:n], nil
 }
 
-func (p preparation) save(f *os.File) error {
+func (p preparation) save(f *os.File, flags int) error {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -48,7 +49,7 @@ func (p preparation) save(f *os.File) error {
 	if len(data)+len(sum) > 4096 {
 		return ErrUnsafe
 	}
-	if err = unix.Fsetxattr(int(f.Fd()), prepareAttr, append(data, sum[:]...), unix.XATTR_CREATE); err != nil {
+	if err = unix.Fsetxattr(int(f.Fd()), prepareAttr, append(data, sum[:]...), flags); err != nil {
 		return err
 	}
 	return f.Sync()
@@ -71,9 +72,7 @@ func (d *docker) preparation(f *os.File) (*preparation, error) {
 	return &p, nil
 }
 
-// ext4 在 mkdir 的同一事务中继承默认 ACL。将本次随机标识编码为
-// 五个有序的零权限用户项，掩码也为零，只有属主有权限。这样即使
-// mkdir 返回后立即退出，也无需凭目录名或空目录推断归属。
+// 只用于识别旧版遗留的临时默认 ACL，以便恢复原值。继承的 ACL 不能证明目录归属。
 func (p preparation) birthACL() []byte {
 	sum := sha256.Sum256([]byte(p.Owner + "\x00" + p.Engine + "\x00" + p.Key))
 	// Linux POSIX ACL xattr v2，头和各项均为小端。
@@ -112,26 +111,16 @@ func (d *docker) restoreACL(p *preparation) error {
 	return setDefaultACL(d.root, p.PreviousACL)
 }
 
-func (d *docker) openSlot() (*os.File, error) {
-	fd, err := unix.Openat2(int(d.root.Fd()), prepareSlot, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+func (d *docker) openDirectory(name string) (*os.File, error) {
+	fd, err := unix.Openat2(int(d.root.Fd()), name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 	if err != nil {
 		return nil, err
 	}
-	return os.NewFile(uintptr(fd), prepareSlot), nil
+	return os.NewFile(uintptr(fd), name), nil
 }
 
-func (p preparation) verifyBirth(dir *os.File) error {
-	var st unix.Stat_t
-	if err := unix.Fstat(int(dir.Fd()), &st); err != nil || st.Mode&07777 != 01700 {
-		return errors.Join(ErrUnsafe, err)
-	}
-	for _, name := range []string{defaultACL, accessACL} {
-		acl, err := attribute(dir, name)
-		if err != nil || !bytes.Equal(acl, p.birthACL()) {
-			return errors.Join(ErrUnsafe, err)
-		}
-	}
-	return nil
+func (p preparation) matches(other *preparation) bool {
+	return other != nil && p.Owner == other.Owner && p.Engine == other.Engine && p.Key == other.Key && p.Bytes == other.Bytes && p.Files == other.Files
 }
 
 func (d *docker) clearPreparation() error {
@@ -141,28 +130,18 @@ func (d *docker) clearPreparation() error {
 	return d.root.Sync()
 }
 
-// 先在根上保存恢复所需的原 ACL 和整批额度。目录身份落盘后才允许
-// 撤销根记录、写入常规凭据。无覆盖重命名是唯一的发布点。
+// 根记录声明意图，子进程在自己创建的目录上单独绑定。主进程补齐创建时间后
+// 才撤销根记录并发布。新流程不修改默认 ACL。
 func (d *docker) publishPreparation(key string, u usage, limits []byte) error {
-	acl, err := attribute(d.root, defaultACL)
-	if err != nil {
+	p := preparation{Owner: d.owner, Engine: d.engine, Key: key, Bytes: u.bytes, Files: u.files, Unclaimed: true}
+	if err := p.save(d.root, unix.XATTR_CREATE); err != nil {
 		return err
 	}
-	p := preparation{Owner: d.owner, Engine: d.engine, Key: key, Bytes: u.bytes, Files: u.files, PreviousACL: acl}
-	if err = p.save(d.root); err != nil {
-		return err
-	}
-	// 仅在 mkdir 期间设置默认 ACL，不改变根访问权限。额外的粘滞位
-	// 将槽位与中断时恰好继承默认 ACL 的普通目录区分开。
-	if err = setDefaultACL(d.root, p.birthACL()); err != nil {
+	if err := d.createSlot(key); err != nil {
 		return err
 	}
 	root := int(d.root.Fd())
-	err = unix.Mkdirat(root, prepareSlot, 01700)
-	if err = errors.Join(err, d.restoreACL(&p)); err != nil {
-		return err
-	}
-	dir, err := d.openSlot()
+	dir, err := d.openDirectory(prepareSlot)
 	if err != nil {
 		return err
 	}
@@ -172,21 +151,20 @@ func (d *docker) publishPreparation(key string, u usage, limits []byte) error {
 	if err != nil {
 		return err
 	}
-	if err = p.verifyBirth(dir); err != nil {
+	birth, err := d.preparation(dir)
+	if err != nil || !p.matches(birth) || !birth.Provisional || !birth.Unclaimed || birth.Target != (directoryIdentity{Inode: p.Target.Inode}) {
+		return errors.Join(ErrUnsafe, err)
+	}
+	if birth.Birth == nil {
+		return ErrUnsafe
+	}
+	if err = birth.Birth.verify(fd); err != nil {
 		return err
 	}
-	// 原默认 ACL 只用来恢复根，不随已发布的句柄保存。
-	p.PreviousACL = nil
-	if err = p.save(dir); err != nil {
+	if err = p.save(dir, unix.XATTR_REPLACE); err != nil {
 		return err
 	}
 	if err = d.clearPreparation(); err != nil {
-		return err
-	}
-	if err = setDefaultACL(dir, acl); err != nil {
-		return err
-	}
-	if err = unix.Fremovexattr(fd, accessACL); err != nil {
 		return err
 	}
 	if err = unix.Fchmod(fd, 0700); err != nil {
@@ -207,7 +185,10 @@ func (d *docker) publishPreparation(key string, u usage, limits []byte) error {
 	if err = unix.Renameat2(root, prepareSlot, root, key, unix.RENAME_NOREPLACE); err != nil {
 		return err
 	}
-	d.budget.lookup(key).target = p.Target
+	r := d.budget.lookup(key)
+	r.target = p.Target
+	r.unclaimed = true
+	d.unfinished = key
 	return nil
 }
 
@@ -234,11 +215,13 @@ func (d *docker) recoverPreparation() error {
 		if p.Target != (directoryIdentity{}) || d.pending != "" && d.pending != p.Key {
 			return ErrUnsafe
 		}
-		if err = d.restoreACL(p); err != nil {
-			return err
+		if !p.Unclaimed {
+			if err = d.restoreACL(p); err != nil {
+				return err
+			}
 		}
 	}
-	dir, err := d.openSlot()
+	dir, err := d.openDirectory(prepareSlot)
 	if err == nil {
 		defer dir.Close()
 		if err = d.rollbackSlot(dir, p); err != nil {
@@ -277,24 +260,43 @@ func (d *docker) rollbackSlot(dir *os.File, intent *preparation) error {
 	if err != nil {
 		return err
 	}
-	if bound == nil {
-		if intent == nil {
+	if intent != nil && intent.Birth != nil {
+		if !intent.Unclaimed || intent.Provisional {
 			return ErrUnsafe
 		}
-		if err = intent.verifyBirth(dir); err != nil {
+		if err = intent.Birth.verify(fd); err != nil {
 			return err
 		}
-	} else if bound.Target != id || intent != nil && intent.Key != bound.Key || d.pending != "" && d.pending != bound.Key {
+		if bound == nil {
+			// 首次打开失败时只允许 rmdir，绝不清理目录内容。
+			return d.removeSlot(id)
+		}
+		if !bound.Provisional {
+			return ErrUnsafe
+		}
+	}
+	if bound == nil || intent != nil && (!bound.matches(intent) || bound.Unclaimed != intent.Unclaimed) || d.pending != "" && d.pending != bound.Key {
 		return ErrUnsafe
 	}
-	// 不递归清理。未绑定时不允许有任何目录项；绑定后只可能写过
-	// 这两个普通文件，写入中断时内容可以不完整。
+	if bound.Provisional {
+		if bound.Birth != nil {
+			if err = bound.Birth.verify(fd); err != nil {
+				return err
+			}
+		}
+		if intent == nil || !bound.Unclaimed || bound.Target != (directoryIdentity{Inode: id.Inode}) {
+			return ErrUnsafe
+		}
+	} else if bound.Target != id {
+		return ErrUnsafe
+	}
+	// 只有完成身份绑定后才允许存在两份常规凭据。写入中断时内容可能不完整。
 	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
-		if bound == nil || name != "limits" && name != "preparing" {
+		if bound.Provisional || name != "limits" && name != "preparing" {
 			return ErrUnsafe
 		}
 		var st unix.Stat_t
@@ -307,8 +309,117 @@ func (d *docker) rollbackSlot(dir *os.File, intent *preparation) error {
 			return err
 		}
 	}
+	return d.removeSlot(id)
+}
+
+func (d *docker) removeSlot(id directoryIdentity) error {
 	if got, e := d.directoryID(prepareSlot); e != nil || got != id {
 		return errors.Join(ErrUnsafe, e)
 	}
 	return unix.Unlinkat(int(d.root.Fd()), prepareSlot, unix.AT_REMOVEDIR)
+}
+
+// 交接前撤销自动回收授权并同步。此后到 Go 返回之间若进程退出，
+// 调用者可在重连后用 PreparedKeys 查找，不能根据缺少容器推断未交付。
+func (d *docker) handoff(key string) error {
+	dir, err := d.openDirectory(key)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	r := d.budget.lookup(key)
+	if err = d.checkUnclaimed(dir, key, r); err != nil {
+		return err
+	}
+	p := preparation{Owner: d.owner, Engine: d.engine, Key: key, Bytes: r.bytes, Files: r.files, Target: r.target}
+	if err = p.save(dir, unix.XATTR_REPLACE); err != nil {
+		// 补偿失败时，只有当前进程能确定没有交付。关闭前必须结算这项责任。
+		p.Unclaimed = true
+		restoreErr := p.save(dir, unix.XATTR_REPLACE)
+		r.handoffUncertain = restoreErr != nil
+		return errors.Join(err, restoreErr)
+	}
+	r.unclaimed = false
+	d.unfinished = ""
+	return nil
+}
+
+func (d *docker) checkUnclaimed(dir *os.File, key string, r *reservation) error {
+	p, err := d.preparation(dir)
+	if err != nil || p == nil || p.Provisional || !p.Unclaimed || p.Key != key || p.Bytes != r.bytes || p.Files != r.files || p.Target != r.target || !d.preparing(key) {
+		return errors.Join(ErrUnsafe, err)
+	}
+	id, err := directoryStat(int(dir.Fd()), "", unix.AT_EMPTY_PATH)
+	if err != nil || id != p.Target {
+		return errors.Join(ErrUnsafe, err)
+	}
+	a, err := d.admission(key)
+	if err != nil || a.Key != key || a.Owner != p.Owner || a.Engine != p.Engine || a.StageBytes != p.Bytes || a.StageFiles != p.Files {
+		return errors.Join(ErrUnsafe, err)
+	}
+	return nil
+}
+
+// 清理已经开始时由独立记录接管，原目录可能仅剩部分内容或已不存在。
+func (d *docker) restoreResponsibility(key string, r *reservation) error {
+	if r.intent != nil {
+		if !r.intent.Unclaimed {
+			return nil
+		}
+		if r.intent.RemovedID != "" {
+			return ErrUnsafe
+		}
+	} else {
+		dir, err := d.openDirectory(key)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		p, err := d.preparation(dir)
+		if err != nil {
+			return err
+		}
+		if p == nil || !p.Unclaimed {
+			return nil
+		}
+		if err = d.checkUnclaimed(dir, key, r); err != nil {
+			return err
+		}
+	}
+	if d.unfinished != "" {
+		return ErrUnsafe
+	}
+	r.unclaimed = true
+	d.unfinished = key
+	return nil
+}
+
+func (d *docker) PreparedKeys() ([]string, error) {
+	if err := d.enter(); err != nil {
+		return nil, err
+	}
+	defer d.life.RUnlock()
+	d.budget.mu.Lock()
+	keys := make([]string, 0, len(d.budget.charged))
+	for k := range d.budget.charged {
+		keys = append(keys, k)
+	}
+	d.budget.mu.Unlock()
+	out := keys[:0]
+	for _, k := range keys {
+		unlock, err := d.lockKey(k)
+		if err != nil {
+			return nil, err
+		}
+		r := d.budget.lookup(k)
+		if r != nil && !r.unclaimed && !r.cleaning && r.intent == nil && d.preparing(k) {
+			if got, e := d.directoryID(k); e != nil || got != r.target {
+				unlock()
+				return nil, errors.Join(ErrUnsafe, e)
+			}
+			out = append(out, k)
+		}
+		unlock()
+	}
+	return out, nil
 }

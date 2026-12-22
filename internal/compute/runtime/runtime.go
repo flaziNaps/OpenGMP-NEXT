@@ -140,7 +140,8 @@ type Result struct {
 
 // Runtime 只接受本实例生成的句柄。每个容器只启动一次，可串行执行多次命令。
 // Exec 独占容器，取消、超时或输出异常会强制停止整个容器。
-// Close 要求所有调用已返回，保留容器和文件。Remove 后才能显式清理文件。
+// Close 要求所有调用已返回，保留已交付的文件和容器。
+// 未交付准备的回滚责任无法持久化时，Close 尝试结算，失败则保留根锁供重试。
 type Runtime interface {
 	Images(context.Context) ([]string, error)
 	Exists(context.Context, string) (bool, error)
@@ -153,6 +154,8 @@ type Runtime interface {
 	Start(context.Context, string) error
 	Inspect(context.Context, string) (State, error)
 	List(context.Context) ([]State, error)
+	// PreparedKeys 列出重连时可能已交接、尚未提交创建的句柄。仅在确认放弃后显式 Cleanup。
+	PreparedKeys() ([]string, error)
 	Wait(context.Context, string) (State, error)
 	// Exec 返回 ErrUnknown 时不能认定命令已终止，须观察容器并显式停止。
 	// 管理进程退出会丢失本地超时计时器，遗留标记禁止冲突执行。
