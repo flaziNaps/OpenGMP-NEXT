@@ -1,6 +1,7 @@
 package platform_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,5 +127,61 @@ func TestDeliveryBaseline(t *testing.T) {
 			t.Fatal("mixed schema accepted")
 		}
 		f.assertDB(t, "SELECT count(*)=2 AND count(closed_at)=1 FROM data_access")
+	}
+}
+
+// TestDeliveryPreflight 验证恢复后的等价约束和各起点的拒绝原因。
+func TestDeliveryPreflight(t *testing.T) {
+	for _, version := range []int{6, 7} {
+		source := strconv.Itoa(version)
+		t.Run(source, func(t *testing.T) {
+			db, _ := migratedInfrastructure(t, version)
+			f := fileFixture{db: db}
+			// 模拟 pg_restore 将数组整体转换改写为逐元素转换。
+			f.exec(t, `ALTER TABLE projects DROP CONSTRAINT projects_type_check,
+ ADD CONSTRAINT projects_type_check CHECK (type::text = ANY (ARRAY['harness'::varchar::text,'gee'::varchar::text]))`)
+			reject := func(name, change, declared, reason string) {
+				t.Run(name, func(t *testing.T) {
+					ctx := t.Context()
+					tx, err := db.Begin(ctx)
+					checkFile(t, err)
+					defer tx.Rollback(ctx)
+					_, err = tx.Exec(ctx, change)
+					checkFile(t, err)
+					_, err = tx.Exec(ctx, migrationSQL(t, declared))
+					if err == nil || !strings.Contains(err.Error(), reason) {
+						t.Fatalf("migrate %s: got %v, want %q", declared, err, reason)
+					}
+				})
+			}
+			reject("noSchema", "SET LOCAL search_path TO nonexistent_delivery_schema", "fresh", "missing target schema")
+			reject("nonempty", "SELECT 1", "fresh", "target schema is not empty")
+			reject("missing", "ALTER TABLE access_entries DROP COLUMN sha256 CASCADE", source, "access_entries.sha256")
+			other := strings.Replace(db.Config().ConnConfig.RuntimeParams["search_path"], "test_auth_", "other_", 1)
+			reject("schema", `CREATE SCHEMA `+other+`;
+ ALTER TABLE file_storage SET SCHEMA `+other+`;
+ SELECT set_config('search_path', current_setting('search_path') || ', `+other+`', true)`, source, "file_storage.id")
+			if source == "6" {
+				reject("wrong", "SELECT 1", "7", "data_access.closed_at")
+				reject("type", "ALTER TABLE data_access ALTER recovery TYPE text USING encode(recovery,'hex')", source, "data_access.recovery")
+				reject("mixed", "ALTER TABLE data_access ADD closed_at timestamptz", source, "closed_at")
+				reject("nullable", "ALTER TABLE data_access ALTER state DROP NOT NULL", source, "data_access.state")
+				reject("trigger", "DROP TRIGGER access_changes ON data_access", source, "access_changes")
+				reject("view", "DROP VIEW occupied_assets; CREATE TABLE occupied_assets(dummy int)", source, "occupied_assets")
+				reject("events", "DROP TABLE access_events; CREATE TABLE access_events(dummy int)", source, "access_events.access_id")
+				reject("eventFK", "ALTER TABLE access_events DROP CONSTRAINT access_events_access_id_fkey", source, "access_events.access_id")
+				reject("legacyFK", "ALTER TABLE access_entries DROP CONSTRAINT access_entries_file_id_fkey", source, "access_entries.file_id")
+			} else {
+				reject("wrong", "SELECT 1", "6", "data_access.state")
+				reject("events", "CREATE TABLE access_events(dummy int)", source, "access_events")
+				reject("type", "ALTER TABLE access_entries ALTER sha256 TYPE varchar", source, "access_entries.sha256")
+				reject("association", "ALTER TABLE access_entries ADD dataset_id uuid", source, "dataset_id")
+				reject("state", "ALTER TABLE data_access ADD state text", source, "state")
+				reject("fileFK", "ALTER TABLE access_entries ADD FOREIGN KEY(file_id) REFERENCES files", source, "file_id")
+				reject("cascade", `ALTER TABLE access_entries DROP CONSTRAINT access_entries_access_id_fkey,
+ ADD FOREIGN KEY(access_id) REFERENCES data_access`, source, "access_entries.access_id")
+			}
+			f.exec(t, migrationSQL(t, source))
+		})
 	}
 }

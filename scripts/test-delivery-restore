@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# 用 PATH 中同一套 PostgreSQL 服务端和客户端运行，不连接外部测试库。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for tool in initdb pg_ctl postgres createdb psql pg_dump pg_restore; do
+  "$tool" --version
+done
+unset PGSERVICE PGHOSTADDR PGOPTIONS PGDATABASE
+work=$(mktemp -d /tmp/opengmp-restore.XXXXXXXX)
+export PGHOST=$work PGUSER=$(id -un) PGPORT=5432
+cleanup() {
+  if [[ -f $work/data/postmaster.pid ]]; then
+    pg_ctl -D "$work/data" -m fast -w stop || exit 1
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+initdb -D "$work/data" -A trust --no-locale -E UTF8 >/dev/null
+pg_ctl -D "$work/data" -l "$work/log" -o "-h '' -k $work -p $PGPORT" -w start
+sql() { psql -XAtq -v ON_ERROR_STOP=1 "$@"; }
+[[ $(sql -d postgres -c 'SHOW data_directory') == "$work/data" ]]
+
+# 对比完整业务行。旧授权只保留升级后仍有意义的字段。
+snapshot() {
+  local table
+  for table in users projects file_storage file_usage files datasets dataset_files project_datasets \
+    models model_versions model_version_files project_model_versions; do
+    sql -c "SELECT to_jsonb(t) FROM $table t ORDER BY to_jsonb(t)"
+  done
+  sql -c "SELECT jsonb_build_array(access_id,file_id,path,size_bytes,sha256) FROM access_entries ORDER BY access_id,path"
+  sql -c "SELECT jsonb_build_array(id,owner_id,digest,expires_at,$1) FROM data_access ORDER BY id"
+}
+
+reject() {
+  local rc=0
+  scripts/migrate "$1" >"$work/result" 2>&1 || rc=$?
+  if [[ $rc != 3 ]] || ! grep -Fq "$2" "$work/result"; then
+    echo "migrate $1: expected $2 (3), got $rc" >&2
+    exit 1
+  fi
+  echo "migrate $1: $2 ($rc)"
+}
+
+for path in 6 7 fresh busy; do
+  export PGDATABASE=src_$path
+  createdb "$PGDATABASE"
+  case $path in
+    fresh) scripts/migrate fresh >/dev/null ;;
+    *)
+      for file in migrations/00000[1-6]_*.up.sql; do sql -f "$file"; done
+      if [[ $path == 7 ]]; then sql -f migrations/000007_delivery.up.sql; fi ;;
+  esac
+  sql <<'SQL'
+INSERT INTO users(issuer,subject) VALUES('local','test');
+INSERT INTO projects(owner_id,name,type) SELECT id,'p','gee' FROM users;
+UPDATE file_storage SET bound=true;
+INSERT INTO file_usage(user_id,used_bytes) SELECT id,3 FROM users;
+INSERT INTO files(id,owner_id,storage_key,original_name,name,media_type,reserved_bytes,status,size_bytes,sha256)
+ SELECT gen_random_uuid(),id,gen_random_uuid(),'x','x','text/plain',0,'READY',3,repeat('a',64) FROM users;
+INSERT INTO datasets(owner_id,name) SELECT id,'d' FROM users;
+INSERT INTO dataset_files(dataset_id,file_id) SELECT d.id,f.id FROM datasets d,files f;
+INSERT INTO project_datasets(project_id,dataset_id) SELECT p.id,d.id FROM projects p,datasets d;
+INSERT INTO models(owner_id,type,name) SELECT id,'MANAGED','m' FROM users;
+INSERT INTO model_versions(model_id,label,status,published_at) SELECT id,'v','PUBLISHED',now() FROM models;
+INSERT INTO model_version_files(model_version_id,file_id,path) SELECT v.id,f.id,'src/x' FROM model_versions v,files f;
+INSERT INTO project_model_versions(project_id,model_version_id) SELECT p.id,v.id FROM projects p,model_versions v;
+SQL
+  if [[ $path == 6 || $path == busy ]]; then
+    source=6
+    time=changed_at
+    sql <<'SQL'
+INSERT INTO data_access(owner_id,digest,recovery,expires_at)
+ SELECT id,sha256('old'),sha256('recovery'),now()-interval '1 day' FROM users;
+SQL
+    if [[ $path == 6 ]]; then sql -c "UPDATE data_access SET state='RELEASED'"; fi
+  else
+    source=7
+    time=closed_at
+    sql <<'SQL'
+INSERT INTO data_access(owner_id,digest,expires_at,closed_at)
+ SELECT id,sha256(i::text::bytea),now()+interval '1 hour',CASE WHEN i=1 THEN now() END
+ FROM users,generate_series(1,2) i;
+SQL
+  fi
+  sql -c "INSERT INTO access_entries(access_id,file_id,path,size_bytes,sha256)
+          SELECT a.id,f.id,'inputs/x',size_bytes,sha256 FROM data_access a,files f"
+  snapshot "$time" >"$work/before"
+  pg_dump -Fc -f "$work/archive"
+  export PGDATABASE=dst_$path
+  createdb "$PGDATABASE"
+  pg_restore -e -d "$PGDATABASE" "$work/archive"
+  snapshot "$time" >"$work/restored"
+  cmp "$work/before" "$work/restored"
+  reject fresh 'target schema is not empty'
+  if [[ $source == 6 ]]; then
+    reject 7 'data_access.closed_at'
+  else
+    reject 6 'data_access.state'
+  fi
+  if [[ $path == busy ]]; then
+    for state in PREPARING GRANTED; do
+      if [[ $state == GRANTED ]]; then
+        sql -c "UPDATE data_access SET state='GRANTED',runtime_key='old',container_id='old'"
+      fi
+      for phase in before after; do
+        if [[ $phase == after ]]; then reject 6 'legacy access not drained'; fi
+        sql -c 'TABLE data_access; SELECT * FROM access_events ORDER BY seq; TABLE occupied_assets' >"$work/old.$phase"
+      done
+      cmp "$work/old.before" "$work/old.after"
+    done
+    # 仅在模拟旧系统确认结束后释放测试票。
+    sql -c "UPDATE data_access SET state='RELEASED'"
+  fi
+  scripts/migrate "$source" >/dev/null
+  scripts/migrate 7 >/dev/null
+  snapshot closed_at >"$work/after"
+  cmp "$work/before" "$work/after"
+  sql <<'SQL'
+BEGIN;
+INSERT INTO projects(owner_id,name,type) SELECT id,'p',kind FROM users,unnest(ARRAY['gee','harness']) kind;
+DO $$
+BEGIN
+  INSERT INTO projects(owner_id,name,type) SELECT id,'p','invalid' FROM users;
+  RAISE EXCEPTION 'invalid project type accepted';
+EXCEPTION WHEN check_violation THEN NULL;
+END $$;
+ROLLBACK;
+SQL
+  echo "$path restore -> 7 passed"
+done
