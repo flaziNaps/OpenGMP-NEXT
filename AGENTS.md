@@ -7,7 +7,7 @@ This guide applies across the repository. Read the relevant code and tests befor
 - `go.mod` defines the Go toolchain and dependencies for this single-module monorepo.
 - `cmd/platform` is the Platform Service entry point. Its Go and Gin implementation lives in `internal/platform/`. Authentication, local user management, and private project management are implemented there.
 - `cmd/task` and `cmd/compute` are service skeletons. Trusted callers use `internal/compute/access` for delivery and `internal/compute/runtime` for local execution and recovery. Keep project metadata in the Platform Service.
-- `migrations/` contains numbered PostgreSQL migrations. `compose.yaml` provides PostgreSQL and Redis for local development.
+- `migrations/` contains PostgreSQL migrations and the fresh schema baseline. Use [scripts/migrate](scripts/migrate) for the verified source version. `compose.yaml` provides PostgreSQL and Redis for local development.
 - `test/unit/` contains unit tests by module. `test/integration/platform/` contains Platform HTTP integration tests and the Mock OIDC fixture.
 - `api/openapi/` contains the HTTP API contract. Update the OpenAPI description and the interface document when an endpoint or response changes. [Interface documentation](接口文档.md)
 
@@ -42,7 +42,7 @@ This guide applies across the repository. Read the relevant code and tests befor
 - Keep request parsing and response handling in HTTP handlers, business rules in the owning module, and SQL in storage code. Reuse the shared pgx connection pool and existing error responses.
 - Use the existing OIDC, Redis session, and authentication middleware for protected routes. Use the authenticated local user UUID for ownership. Route authenticated writes through the existing Origin and CSRF checks.
 - Use parameterized SQL. Include ownership and active-record predicates in private project reads and mutations. Keep PATCH updates atomic and preserve the soft-delete behavior.
-- Apply schema changes through numbered migration files in version order. Follow the local setup instructions for running migrations and configuring dependencies. Keep credentials, cookies, session IDs, and CSRF tokens out of code and logs. [Local development](README.md)
+- Apply schema changes through scripts/migrate with fresh, 6 or 7 as appropriate. Follow the local setup instructions for running migrations and configuring dependencies. Keep credentials, cookies, session IDs, and CSRF tokens out of code and logs. [Local development](README.md)
 
 ## Tests and verification
 
@@ -56,7 +56,7 @@ go vet ./...
 go test -race ./...
 ```
 
-- Set `TEST_DATABASE_URL` and `TEST_REDIS_ADDR` to run the integration suite. Set `TEST_REDIS_PASSWORD` if required. Use isolated instances and a PostgreSQL account that can create test schemas. The suite applies migrations and uses Mock OIDC. When both connection variables are unset, the suite skips its integration tests.
+- Set `TEST_DATABASE_URL` and `TEST_REDIS_ADDR` to run the integration suite. Set `TEST_REDIS_PASSWORD` if required. Use isolated instances and a PostgreSQL account that can create test schemas. The suite applies migrations and uses Mock OIDC. When both connection variables are unset, database-backed tests skip. See [test modes](README.md#测试) for scripts/test unit, platform, compute and full, and the separate scripts/test-delivery-restore drill.
 
 ```sh
 go test -count=1 -v ./test/integration/...

@@ -10,7 +10,7 @@
 | OpenGMS | OpenGMS Portal、门户 | 本平台接入的外部身份提供方 | 门户支持的登录方式不等同于平台已接入能力 | 已确认 | [接入参考](../reference/identity-integration.md)、[登录](../../接口文档.md#发起登录) |
 | 平台服务 | Platform Service | 承载身份、项目、私有文件、科研数据集及私有模型资源 | 当前实现范围见 STATUS | 已确认 | [服务表](../../README.md#项目架构与进度) |
 | 任务服务 | Task Service | 负责工作流编排、调度和状态跟踪的规划服务 | 与计算执行区分 | 规划 | [服务表](../../README.md#项目架构与进度) |
-| 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 入口负责恢复与巡检，无提交 API | 部分实现 | [服务表](../../README.md#项目架构与进度) |
+| 计算服务 | Compute Service | 负责计算环境、执行节点和任务运行的规划服务 | 命令入口为空，内部包提供同节点交付与本地运行，无提交 API | 部分实现 | [服务表](../../README.md#项目架构与进度) |
 | 外部身份 | External identity、门户身份 | 由 `issuer` 和 `subject` 共同标识的门户身份 | 邮箱和旧系统标识不作为该组合键 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql) |
 | 本地用户 | Local user、平台账号 | 由平台 UUID 标识，具有本地角色和状态 | 项目所有者引用该 UUID，与门户标识分开 | 已确认 | [用户迁移](../../migrations/000001_create_users.up.sql)、[项目迁移](../../migrations/000002_create_projects.up.sql) |
 | 登录事务 | Login transaction、state 关联记录 | 绑定浏览器发起的一次登录过程 | 回调时一次性消费，与登录后的会话分开 | 已确认 | [授权回调](../../接口文档.md#授权回调) |
@@ -40,7 +40,7 @@
 
 ## 文件管理
 
-以下含义来自 [ADR-0008](../adr/0008-file-management.md)。数据库字段和状态约束见[迁移 000003](../../migrations/000003_create_files.up.sql)，运行占用见 [Q07、Q10](OPEN-QUESTIONS.md)。
+以下含义来自 [ADR-0008](../adr/0008-file-management.md)。数据库字段和状态约束见[迁移 000003](../../migrations/000003_create_files.up.sql)，源文件保护见 [ADR-0013](../adr/0013-frozen-delivery.md)。
 
 | 术语 | 英文检索词 | 项目含义与边界 |
 | --- | --- | --- |
@@ -79,11 +79,11 @@
 | 数据集文件关联 | Dataset-File Association | 本人 READY 文件与数据集之间的多对多关系，禁止重复，不复制对象 |
 | 项目数据集引用 | Project-Dataset Reference | 同一所有者的有效项目与数据集间的多对多关系，项目通过它引用科研数据 |
 | 文件组成 | Dataset Composition | 数据集关联的 File ID 集合 |
-| 组成锁定 | Composition Locking | 项目引用允许换件，旧计算活跃占用期间仍禁止变更组成 |
+| 动态组成 | Dataset Membership | 项目引用与有效交付授权均允许换件。项目按当前组成统计，已签发清单不变 |
 | 数据集元信息 | Dataset Metadata | 名称、描述、分类、标签、来源及链接、许可等。文件数和总字节由平台计算 |
 | 项目逻辑数据容量 | Logical Data Capacity | 每个项目对所引全部数据集按唯一 File ID 累加实长，等长或同摘要的不同 ID 分计，独立于用户已用字节与物理磁盘占用 |
-| 项目数据配额 | Project Data Quota | 历史 5 GB 硬限制已取消。现仅返回 used_bytes，仍受引用数限制 |
-| 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，旧计算占用也保护资产 |
+| 项目用量 | used_bytes | 仅统计所引数据集内本人 READY 文件，不含模型清单。引用数仍受限 |
+| 引用保护 | Reference Protection | 项目引用阻止数据集删除，数据集关联阻止文件进入 DELETING，有效交付授权独立保护清单源文件 |
 | 数据集软删除 | Dataset Soft Delete | 无项目引用时保留元信息并标记删除，同事务解除文件关联，保留文件和用户用量 |
 | 数据集数量限制 | Dataset Count Limit | 每用户有效数据集默认最多 1000 个，另限每集文件数和每项目引用数，见[配置](../../internal/platform/config/data.go) |
 
@@ -101,14 +101,20 @@
 
 ## 同节点交付
 
-见 [ADR-0012](../adr/0012-platform-assets.md) 和[迁移 000006](../../migrations/000006_data_access.up.sql)。
+见 [ADR-0013](../adr/0013-frozen-delivery.md)、[交付表](../../migrations/baseline/delivery.sql)与[内部契约](../../接口文档.md#同节点内部数据交付)。
 
-- 授权清单（access_entries）记录签发时冻结的文件编号、逻辑路径、大小与摘要。File 核对所有者和正式对象。
-- 活跃占用（occupied_assets）来自尚未 RELEASED 的授权。认领绑定运行实例，与执行许可分开。已认领时撤销或过期不等于释放。
+| 术语 | 含义与边界 |
+| --- | --- |
+| 资产引用 | 项目与数据集或具体版本的关系，不产生文件副本 |
+| 冻结清单 access_entries | 签发时确定的 File ID、目标路径、大小和摘要，仍需逐份读取验证 |
+| 交付授权 data_access | 有限期的源读取资格，独立于容器运行。关闭、撤销或到期阻止新读取，已准入流可完成 |
+| 历史清理 Sweep | 删除满足保留期条件的授权和清单，对失效时点没有影响 |
+| 清单逻辑字节 | 按目标副本累加实长，同一 File 多个目标分计，不含目录开销 |
+| 只读副本 | Compute 独立验证、落盘并只读挂载的本地输入。授权失效不清除此副本 |
 
 ## 计算运行时
 
-依据 [ADR-0011](../adr/0011-compute-runtime.md) 与[内部接口](../../internal/compute/runtime/runtime.go)。以下描述 Phase 05-A 的范围。
+依据 [ADR-0011](../adr/0011-compute-runtime.md)、[ADR-0014](../adr/0014-runtime-recovery.md) 与[内部接口](../../internal/compute/runtime/runtime.go)。
 
 | 术语 | 含义与边界 |
 | --- | --- |
@@ -122,7 +128,10 @@
 | 命令执行 | 传入参数数组运行程序，分别观察输出、退出码与运行时错误 |
 | Exec | 向运行中的容器附加命令，输出单独传递，异常中断会尝试终止整个容器 |
 | 计算输入 | 可信调用方提供的数据和模型字节，暂存后只读挂载 |
-| 暂存预算 Staging | 对输入与模型副本按逻辑字节和文件数准入，空文件也计数。Remove 保留占用，Cleanup 成功释放 |
+| 暂存预算 Staging | 输入和模型共用预算，空文件计份数，子目录另计字节和实例条目。可用块和 inode 单独校验，见[预算](../../README.md#交付预算与历史清理) |
+| 准备发布 Prepare | 暂存验证成功后原子发布正式运行目录。PreparedKeys 用于发现已发布但未交给创建的句柄 |
+| 创建交接 creating | 本地已进入可能提交 Docker 创建的阶段，不能据此推断已创建或启动。与 Platform 授权无关 |
+| 正式回收 Cleanup | 确认放弃准备或核实容器移除后，清理运行文件并结算预算。Remove 只移除容器，Close 释放管理权 |
 | 计算输出 | 当前约定为一个预声明的可写结果文件，与标准输出分开 |
 | 运行文件 | 某次执行的输入副本、临时文件和本地输出，保留周期各异 |
 | 正式科研资产 | Platform 按所有权、配额及引用规则管理的文件、数据集和模型，本地输出不会自动入库 |

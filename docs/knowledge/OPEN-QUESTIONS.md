@@ -2,37 +2,36 @@
 
 [知识索引](README.md) · [当前实现](STATUS.md)
 
-以 Phase 01 在 `94d1c9b` 的发现为起点，03-A-K、03-B-K、03-C-K 与 04-A 补充 Q07、Q10 的已确认边界。下表按未决余项保留，已关闭的子项另列。只在相关任务需要时查证，获得结论后保留编号并链接确认来源。
+## 已关闭事项与证据
 
-## 当前开发阻塞项
+负责人确认前三批已结束。下列事项不再阻塞开发，验证范围以[既有独立复验记录](STATUS.md#当前基线与既有独立复验记录)为限。
 
-第一批初验的两项恢复阻塞与管理超时偏差已在[File 专项复验](STATUS.md#file-专项复验)的隔离环境中关闭。历史实例是否受影响、目标卷和备份工具是否保留扩展属性仍需按部署核实。正式门户接入受 Q01 影响，不能用 Mock 结果代替。
-
-Phase 05-A [历史复验记录](STATUS.md#runtime-module)限定通过，已关闭改名后结果保护、部署上限语义及暂存预算三项阻塞。所有者确认管理员可调整 Max，普通请求受当前 Max 约束，见 [ADR-0011](../adr/0011-compute-runtime.md)。阶段内 Q1～Q14 与本表编号分开使用。
-
-## Phase 05-B 既有链路与余项
-
-[同节点链路](../../api/openapi/internal-access.yaml)已有签发、受控读取、认领、许可、释放和恢复。第一批保留旧占用语义，仅作回归。结果提交 File 仍开放。跨节点协议、Task 调度和工作流选型仍独立开放。
+- 第一批上传归属、冲突与清理问题见 [File 专项](STATUS.md#file-专项复验)。Q14 已关闭，[文件错误](../../接口文档.md#文件错误)中 408 upload_timeout 仅用于上传，管理员等锁到期为 503 file_unavailable。历史受损情况、目标卷和备份保留扩展属性仍需部署时核实。
+- 第二批关闭同节点授权及暂存恢复边界，见 [ADR-0013](../adr/0013-frozen-delivery.md)、[ADR-0014](../adr/0014-runtime-recovery.md)。原 05-A 改名保护、可调 Max 和暂存预算的历史限制见[阶段记录](STATUS.md#runtime-module)。
+- 第三批 R37 恢复误拒已修复，Docker 权限导致的开发自测缺口已有独立复验覆盖。新部署仍需核实[来源与恢复条件](../../README.md#数据库初始化与升级)。
 
 ## 对应模块开发或联调前确认
 
 | 编号 | 触发时机 | 已有证据与未决点 |
 | --- | --- | --- |
-| Q01 | 正式 OpenGMS 联调 | [README](../../README.md#本地开发)要求启用 PKCE 前确认 S256，[配置默认值](../../internal/platform/config/config.go)却已启用。客户端登记、S256 支持和正式联调结果未确认。保留现状 |
-| Q02 | 登录契约变更或生成客户端 | [login](../../internal/platform/auth/handler.go)随机标识生成失败可返回 500，[公共错误表](../../接口文档.md#错误响应)列有 internal_error，[OpenAPI 的 startLogin](../../api/openapi/platform-auth.yaml)未列此响应。对外口径待核对 |
+| Q01 | 正式 OpenGMS 联调 | [README](../../README.md#本地开发)与[配置默认值](../../internal/platform/config/config.go)均表明 PKCE 默认启用。客户端登记、S256 支持和正式联调结果未确认。保留现状 |
+| Q02 | 登录契约变更或生成客户端 | [login](../../internal/platform/auth/handler.go)随机标识生成失败可返回 500，[公共错误表](../../接口文档.md#错误响应)列有 internal_error，[OpenAPI 的 startLogin](../../api/openapi/platform-auth.yaml)未列此响应。生成客户端可能缺失此错误分支，契约补齐待确认 |
 | Q03 | 更新产品进度 | [清单](../智能建模平台功能模块清单v0.1.md)以删除线表示后端已有能力，[项目进度](../../README.md#项目架构与进度)记录私人项目已实现。S03、W01 只覆盖部分后端能力，整条完成口径未定 |
 | Q06 | 工作流和执行环境设计 | [README](../../README.md#项目架构与进度)将 Conductor OSS 列作候选，[ADR-0011](../adr/0011-compute-runtime.md) 已确定首期 Docker 与分发复用方向。正式选型、G04 与 G05 的代码和工作流映射边界待确认 |
 | Q07 | 模型资源与个人资产开发 | [R02、R03、W02 至 W07、X03](../智能建模平台功能模块清单v0.1.md)部分确认，见 [Q07](#q07-个人科研资产管理范围) |
 | Q08 | 任务界面设计 | [W08、X02](../智能建模平台功能模块清单v0.1.md)要求基础任务能力，独立任务页是否建设待定 |
 | Q09 | 计算资源接入 | [R08、X05、X06](../智能建模平台功能模块清单v0.1.md)的外部集群与超算接入、并发规模和任务限额口径未定 |
 | Q10 | 文件与运行存储设计 | 部分确认，仍开放。见[已确认的物理存储边界与待定策略](#q10-文件与运行存储设计) |
-| Q14 | 文件错误契约（已关闭） | 初验复现管理员等锁超时误报 408。专项修复后 [reject](../../internal/platform/file/handler.go) 仅将上传专用超时映射为 408。管理、元数据、下载打开与 DELETE 等锁到期实测 503 file_unavailable，见[专项用例](../../test/integration/platform/file_fix_test.go)、[中文契约](../../接口文档.md#管理员单项恢复)和 [OpenAPI](../../api/openapi/platform-auth.yaml)。普通 DELETE 在旧版仅为静态风险 |
+
+### 内部协议校验差异
+
+生成内部客户端或调整请求校验前，核对 [internal-access.yaml](../../api/openapi/internal-access.yaml) 的 Access 请求体与 [Handler](../../internal/platform/access/http.go)。manifest 和 finish 契约只允许 id。实现共用 [Request](../../internal/delivery/protocol.go)，仅排除非空的 file_id，额外传空串或 null 不会触发该字段检查。严格校验器可拒绝此类请求。调用方应只发送 id，现有两项凭证要求不变。
 
 ### Q07 个人科研资产管理范围
 
-[ADR-0008](../adr/0008-file-management.md) 与 [ADR-0009](../adr/0009-data-management.md) 已确认个人文件与独立 Dataset 归本地用户。数据集管理基础科研元信息，与本人 READY 文件多对多关联且不可为空。项目统一引用 Dataset，按 [ADR-0012](../adr/0012-platform-assets.md) 允许引用期间换件，活跃计算占用仍锁定组成。数据集软删除和两层引用保护、用户数据集数及两类关联数量上限已确认。正式版本管理延后。
+[ADR-0008](../adr/0008-file-management.md) 与 [ADR-0009](../adr/0009-data-management.md) 已确认个人文件与独立 Dataset 归本地用户。数据集管理基础科研元信息，与本人 READY 文件多对多关联且不可为空。项目统一引用 Dataset，按 [ADR-0012](../adr/0012-platform-assets.md) 允许引用期间换件，[冻结交付](../adr/0013-frozen-delivery.md)期间亦可换件。数据集软删除和两层引用保护、用户数据集数及两类关联数量上限已确认。正式版本管理延后。
 
-**04-A 已关闭的子项**　[ADR-0010](../adr/0010-model-management.md) 确认私有模型定位、两种来源、身份与登记去重、版本标识与冻结、文件清单、固定多对多引用、删除保护及数量限制。[私有管理 API](../../接口文档.md#私有模型) 已实现。第一批停止 EXTERNAL 登记与写入，保留旧关系和文件保护。门户直接引用及知识库接入待接口明确。Q07 整体保留，公共资源中心范围尚未确定。
+**04-A 已关闭的子项**　[ADR-0010](../adr/0010-model-management.md) 确认私有模型定位、两种来源、身份与登记去重、版本标识与冻结、文件清单、固定多对多引用、删除保护及数量限制。[私有管理 API](../../接口文档.md#私有模型) 已实现。[第一批](../adr/0012-platform-assets.md#资产与项目)停止 EXTERNAL 登记与写入，保留旧关系和文件保护。[模型接口参考](../模型接口文档.md)仅作参考。门户直接引用及知识库接入待联调与实现。Q07 整体保留，公共资源中心范围尚未确定。
 
 仍开放的事项包括统一输入输出、自主模型封装与多语言运行、门户适配、镜像保存与派生、计算环境管理、运行协议、共享与公开发布、更复杂的个人科研资产类型、数据公开共享与授权体系、数据集版本管理方案、项目恢复与历史引用快照设计。见[模型目标](../adr/0010-model-management.md#未来发展目标)和[数据目标](../adr/0009-data-management.md#未来发展目标)。
 
@@ -40,13 +39,13 @@ Phase 05-A [历史复验记录](STATUS.md#runtime-module)限定通过，已关�
 
 [ADR-0007](../adr/0007-file-storage.md) 确认不可变对象、本地独占、原子发布与持久化、UUID 与独立摘要、临时区恢复。[ADR-0008](../adr/0008-file-management.md) 确认文件生命周期、PostgreSQL 原子预留与结算、数据库与 Storage 之间的失败补偿、保守回滚、幂等恢复、删除与引用保护原则、流式下载、单区间 Range 和 HEAD。可配置默认值为单文件 800 MB、单用户 10 GB、用户及平台并发 2 和 8、上传 30 分钟、磁盘安全余量 1 GB。
 
-[ADR-0009 Q7～Q12](../adr/0009-data-management.md) 已确认项目按唯一 File ID 累加实际字节，与用户文件容量独立。[ADR-0012](../adr/0012-platform-assets.md) 取消项目字节上限，事务内仍检查数量。Project-Dataset 引用保护数据集免遭删除，Dataset-File 关联保护文件。软删除项目原子解除引用，Data、Project、File 按 Project → Dataset → File 协调行锁。见[实际实现](STATUS.md#data-module)。
+[ADR-0009 Q7～Q12](../adr/0009-data-management.md) 已确认项目按唯一 File ID 累加实际字节，与用户文件容量独立。[ADR-0012](../adr/0012-platform-assets.md) 取消项目字节上限，事务内仍检查数量。Project-Dataset 引用保护数据集免遭删除，Dataset-File 关联保护文件。软删除项目原子解除引用，Data、Project、File 按 Project → Dataset → File 协调行锁。见[实际实现](STATUS.md#platform-资产)。
 
 **04-A 已关闭的子项**　模型清单复用个人 File 容量，项目模型引用不计入数据集逻辑容量。草稿与已发布版本关联均阻止文件删除。项目删除解除版本引用，保留资产。见[实现与验证](STATUS.md#model-module)。
 
-**05-A 已关闭的子项**　[ADR-0011](../adr/0011-compute-runtime.md) 明确同节点受控只读副本、运行文件与正式资产分离、容器删除后显式清理的职责。同节点授权、传输和占用已见 05-B 实现。结果提交 File、保留期限和垃圾回收仍开放。
+**05-A 已关闭的子项**　[ADR-0011](../adr/0011-compute-runtime.md) 明确同节点受控只读副本、运行文件与正式资产分离、容器删除后显式清理的职责。同节点源保护与运行已分离，见[现行调用链](STATUS.md#data-access)。结果提交 File、保留期限和垃圾回收仍开放。
 
-- Task 如何登记、释放运行占用并保护活跃任务输入免遭删除？未来版本与历史数据如何计占用、何时可回收？
+- 未来 Task 在排队、跨节点与重试时如何保留输入和重新授权？未来版本与历史数据如何计占用、何时可回收？
 - 计算结果归谁所有？中间结果及缓存如何持久化、保留与清理？
 - Compute 远程数据访问协议、[分布式对象存储](../adr/0007-file-storage.md#未来发展目标)、跨节点传输与[并发协调](../adr/0008-file-management.md#未来发展目标)仍待设计。
 
@@ -64,13 +63,13 @@ Phase 05-A [历史复验记录](STATUS.md#runtime-module)限定通过，已关�
 
 ## 平台级待评审方向
 
-来源为 Phase 04-A 验收任务第 7 节及 Phase 05-A 第 8 节。以下为需求和研究方向，沿用 [ADR-0002](../adr/0002-services.md) 与 [ADR-0006](../adr/0006-project-types.md) 的职责边界。未改变开发路线，未确定产品名称、终端优先级或技术选型。均在 Model 资源管理职责之外。
+来源为 Phase 04-A 验收任务第 7 节、Phase 05-A 第 8 节和负责人第四批维护说明。以下为需求和研究方向，沿用 [ADR-0002](../adr/0002-services.md) 与 [ADR-0006](../adr/0006-project-types.md) 的职责边界。未改变开发路线，未确定产品名称、终端优先级或技术选型。均在 Model 资源管理职责之外。
 
 ### 计算环境与数据访问（Q09、Q10）
 
 评估平台算力和用户自有算力接入、本地 Compute Agent、受控节点注册与认证、任务领取。同节点已有授权协议和只读副本挂载，异节点评估按需下载、缓存与完整性校验、跨节点访问和数据位置感知调度。需明确本地数据授权，分离可编辑工作空间与不可变正式文件资产。
 
-**05-A 补充（Q09）**　关闭首期单节点、Docker 优先、内部 Go 包和通用执行能力的范围选择。Compute 内部通信与身份认证、节点注册与容量、远程节点、GPU、镜像构建和管理、完整建模工作空间仍开放。见[未来目标](../adr/0011-compute-runtime.md#未来发展目标)。
+**05-A 补充（Q09）**　关闭首期单节点、Docker 优先、内部 Go 包和通用执行能力的范围选择。Compute 内部通信与身份认证、节点注册与容量、远程节点、跨节点交付与 gRPC、GPU、镜像构建和管理、完整建模工作空间仍开放。见[未来目标](../adr/0011-compute-runtime.md#未来发展目标)。
 
 ### 独立建模空间（X06）
 
@@ -84,10 +83,10 @@ Phase 05-A [历史复验记录](STATUS.md#runtime-module)限定通过，已关�
 
 ### 桌面与 Web 复用（X06）
 
-评估 Web 界面复用、Go 核心业务在本地和远程部署间复用、独立桌面建模应用及本地与远程模式。Wails 仅为候选。按需评估 WebAssembly 地理计算组件，以及 GIS 算法、空间运算、数据解析与渲染的跨平台复用。
+Studio 和本地独立建模属于未来方向。OpenGMP Engine 仅保留为未来 Web 建模应用与 Studio 共享应用核心的愿景。在 GEE 建模文档与编辑器开发前再评估，当前不预选独立服务、Rust、WASM、Tauri 或渲染方案。
 
 ### 工作流与执行（Q06）
 
 **05-A 补充**　关闭 Runtime 是否自建分发协议的子项，后续复用工作流能力。Task 分发、调度、Worker 接入与补偿策略仍待设计。
 
-Harness 和 GEE 混合建模保持各自独立的业务流程，不强制共用引擎。Conductor OSS 仍是候选，选型和集成待后续评审。工作流引擎负责流程编排，科学计算与计算资源管理归 Compute Service，文件存储留在存储层。
+Harness 和 GEE 混合建模保持各自独立的业务流程，不强制 Harness 建成 DAG，也不要求共用引擎。Conductor OSS 仍是候选，选型和集成待后续评审。工作流引擎负责流程编排，科学计算与计算资源管理归 Compute Service，文件存储留在存储层。

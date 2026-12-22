@@ -10,7 +10,7 @@ Platform 承载认证、建模项目、模型资源和数据资产，项目元�
 
 ## 影响与边界
 
-职责表包含规划范围。Task 和 Compute 目前只有骨架。Conductor OSS 和 Docker 计算运行环境仍属计划，见 Q06。
+职责表包含规划范围。原基线 Task 和 Compute 仅有骨架。命令入口仍为空，Compute 内部包现有[交付](0013-frozen-delivery.md)与 [Docker 运行时](0014-runtime-recovery.md)。Conductor OSS 仍是候选，见 [Q06](../knowledge/OPEN-QUESTIONS.md)。
 
 ## 书面依据
 
