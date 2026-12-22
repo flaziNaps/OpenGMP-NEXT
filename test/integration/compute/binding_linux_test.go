@@ -1,14 +1,8 @@
 package compute
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"unsafe"
 
@@ -16,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Linux seccomp_notif 和 seccomp_notif_resp。仅监听本次 Prepare 的线程及其创建子进程。
+// Linux seccomp_notif 和 seccomp_notif_resp。仅监听本次调用的专用线程。
 type prepareCall struct {
 	ID                       uint64
 	TID, Flags, Number, Arch uint32
@@ -31,7 +25,7 @@ type prepareReply struct {
 }
 
 // 在真正执行系统调用前暂停，由测试决定放行还是返回 EIO。
-func interceptPrepare(t *testing.T, r rt.Runtime, fail func(prepareCall) bool, numbers ...uint32) error {
+func intercept(t *testing.T, run func() error, fail func(prepareCall) bool, numbers ...uint32) error {
 	t.Helper()
 	listener := make(chan int)
 	done := make(chan error, 1)
@@ -53,11 +47,7 @@ func interceptPrepare(t *testing.T, r rt.Runtime, fail func(prepareCall) bool, n
 			return
 		}
 		listener <- int(fd)
-		p, err := r.Prepare(t.Context(), spec(idle))
-		if p != nil {
-			err = fmt.Errorf("意外交付 %s：%w", p.Key(), err)
-		}
-		done <- err
+		done <- run()
 	}()
 	var fd int
 	select {
@@ -102,194 +92,10 @@ func interceptPrepare(t *testing.T, r rt.Runtime, fail func(prepareCall) bool, n
 	}
 }
 
-func slotState(t *testing.T, path string) string {
+func failPrepare(t *testing.T, r rt.Runtime, nr uint32) {
 	t.Helper()
-	var st unix.Statx_t
-	must(t, unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &st))
-	state := fmt.Sprint(st.Ino, st.Btime, st.Mode, st.Ctime)
-	for _, name := range []string{"system.posix_acl_access", "system.posix_acl_default", "user.original", "user.opengmp.prepare"} {
-		var buf [4096]byte
-		n, e := unix.Getxattr(path, name, buf[:])
-		if e == unix.ENODATA {
-			continue
-		}
-		must(t, e)
-		state += fmt.Sprintf(" %s=%x", name, buf[:n])
-	}
-	entries, e := os.ReadDir(path)
-	must(t, e)
-	for _, entry := range entries {
-		b, e := os.ReadFile(filepath.Join(path, entry.Name()))
-		must(t, e)
-		state += entry.Name() + string(b)
-	}
-	return state
-}
-
-// TestPrepareBirth 在 mkdirat 完成后、首次打开前换入同账号的外部目录。
-func TestPrepareBirth(t *testing.T) {
-	for _, mode := range []string{"empty", "keep", "attribute", "both"} {
-		t.Run(mode, func(t *testing.T) {
-			c := tiny(t)
-			r := open(t, c)
-			slot := filepath.Join(c.Root, ".prepare")
-			var before string
-			e := interceptPrepare(t, r, func(call prepareCall) bool {
-				if before != "" {
-					return false
-				}
-				must(t, os.Rename(slot, c.Root+".original"))
-				must(t, os.Mkdir(slot, 0700))
-				if mode == "attribute" || mode == "both" {
-					must(t, unix.Setxattr(slot, "user.original", []byte("external"), 0))
-				}
-				if mode == "keep" || mode == "both" {
-					must(t, os.WriteFile(filepath.Join(slot, "keep"), []byte("keep"), 0600))
-				}
-				before = slotState(t, slot)
-				return false
-			}, unix.SYS_OPENAT2)
-			if before == "" || !errors.Is(e, rt.ErrUnsafe) || before != slotState(t, slot) {
-				t.Fatal(before, e)
-			}
-			must(t, r.Close())
-			x, e := rt.New(t.Context(), c)
-			if x != nil {
-				x.Close()
-			}
-			if !errors.Is(e, rt.ErrUnsafe) || before != slotState(t, slot) {
-				t.Fatal("重连改变原件", e)
-			}
-			t.Log(before, e)
-		})
-	}
-}
-
-// TestPrepareOpenFailure 覆盖仅首次打开失败、父子持续失败和无读权限的默认 ACL。
-func TestPrepareOpenFailure(t *testing.T) {
-	for _, mode := range []string{"once", "continuous", "acl"} {
-		for _, restart := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/restart=%t", mode, restart), func(t *testing.T) {
-				c := tiny(t)
-				r := open(t, c)
-				switch mode {
-				case "once":
-					calls := 0
-					e := interceptPrepare(t, r, func(call prepareCall) bool { calls++; return calls == 1 }, unix.SYS_OPENAT2)
-					if calls < 2 || !errors.Is(e, unix.EIO) {
-						t.Fatal(calls, e)
-					}
-				case "continuous":
-					failPrepare(t, r, unix.SYS_OPENAT2)
-				case "acl":
-					const name = "system.posix_acl_default"
-					acl := []byte{2, 0, 0, 0, 1, 0, 3, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255}
-					must(t, unix.Setxattr(c.Root, name, acl, 0))
-					p, e := r.Prepare(t.Context(), spec(idle))
-					if p != nil || !errors.Is(e, unix.EACCES) {
-						t.Fatal(e)
-					}
-					if _, e := os.Lstat(filepath.Join(c.Root, ".prepare")); !os.IsNotExist(e) {
-						t.Fatal("遗留槽位", e)
-					}
-					buf := make([]byte, len(acl))
-					_, e = unix.Getxattr(c.Root, name, buf)
-					must(t, e)
-					if !bytes.Equal(acl, buf) {
-						t.Fatal("默认 ACL 改变")
-					}
-					must(t, unix.Removexattr(c.Root, name))
-				}
-				if restart {
-					must(t, r.Close())
-					r = open(t, c)
-				}
-				for range 2 {
-					p := cleanupTarget(t, r, "preparing", spec(idle))
-					noRoom(t, r, spec(idle))
-					must(t, r.Cleanup(p.Key()))
-					must(t, r.Close())
-					r = open(t, c)
-				}
-			})
-		}
-	}
-}
-
-// TestPrepareCloseResponsibility 依次阻断撤销后的同步、补偿写入与清理凭据同步。
-func TestPrepareCloseResponsibility(t *testing.T) {
-	for _, mode := range []string{"same", "new", "retryClose"} {
-		t.Run(mode, func(t *testing.T) {
-			c := tiny(t)
-			c.Stage.TotalBytes = 8
-			c.Stage.TotalFiles = 4
-			r := open(t, c)
-			other := cleanupTarget(t, r, "preparing", spec(idle))
-			var target string
-			step := 0
-			e := interceptPrepare(t, r, func(call prepareCall) bool {
-				path, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", call.TID, call.Args[0]))
-				must(t, err)
-				switch step {
-				case 0:
-					if call.Number != unix.SYS_FSYNC || filepath.Dir(path) != c.Root || strings.HasPrefix(filepath.Base(path), ".") {
-						return false
-					}
-					var b [4096]byte
-					n, err := unix.Getxattr(path, "user.opengmp.prepare", b[:])
-					must(t, err)
-					var p struct{ Unclaimed bool }
-					must(t, json.Unmarshal(b[:n-32], &p))
-					if p.Unclaimed {
-						return false
-					}
-					target = path
-				case 1:
-					if call.Number != unix.SYS_FSETXATTR || path != target {
-						return false
-					}
-				case 2:
-					if call.Number != unix.SYS_FSYNC || !strings.HasSuffix(path, " (deleted)") {
-						return false
-					}
-				default:
-					return false
-				}
-				step++
-				t.Log(step, call.Number, path)
-				return true
-			}, unix.SYS_FSYNC, unix.SYS_FSETXATTR)
-			if step != 3 || !errors.Is(e, unix.EIO) || strings.Count(e.Error(), unix.EIO.Error()) != 3 {
-				t.Fatal(step, e)
-			}
-			if mode == "retryClose" {
-				must(t, os.Chmod(c.Root, 0500))
-				e = r.Close()
-				must(t, os.Chmod(c.Root, 0700))
-				if !errors.Is(e, unix.EACCES) {
-					t.Fatal(e)
-				}
-				x, e := rt.New(t.Context(), c)
-				if x != nil {
-					x.Close()
-				}
-				if !errors.Is(e, rt.ErrBusy) {
-					t.Fatal(e)
-				}
-			}
-			if mode != "same" {
-				must(t, r.Close())
-				r = open(t, c)
-			}
-			p := cleanupTarget(t, r, "preparing", spec(idle))
-			noRoom(t, r, spec(idle))
-			must(t, r.Cleanup(p.Key()))
-			keys, e := r.PreparedKeys()
-			must(t, e)
-			if len(keys) != 1 || keys[0] != other.Key() {
-				t.Fatal(keys)
-			}
-			must(t, r.Cleanup(other.Key()))
-		})
+	err := intercept(t, func() error { _, e := r.Prepare(t.Context(), spec(idle)); return e }, func(prepareCall) bool { return true }, nr)
+	if !errors.Is(err, unix.EIO) {
+		t.Fatal(err)
 	}
 }

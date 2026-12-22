@@ -16,63 +16,50 @@ import (
 
 type admission struct {
 	StageBytes, StageFiles  int64
-	Image                   string
+	Image, OutputName       string
 	Engine, Owner, Key      string
 	Limits                  Resources
 	Work, Temp, Output, Log int64
 }
 
 func (d *docker) admission(key string) (admission, error) {
+	return d.readAdmission(key, key)
+}
+
+// 临时目录和正式目录中的凭据都绑定最终句柄。
+func (d *docker) readAdmission(dir, key string) (admission, error) {
 	var a admission
-	b, err := os.ReadFile(d.path(key, "limits"))
+	b, err := d.credential(dir, "limits")
 	if err != nil {
 		return a, err
 	}
 	if err = json.Unmarshal(b, &a); err != nil {
 		return a, err
 	}
-	if a.Image == "" || (a.Engine != "" || a.Owner != "" || a.Key != "") && (a.Engine != d.engine || a.Owner != d.owner || a.Key != key) {
+	if a.Image == "" || !filename.MatchString(a.OutputName) || a.Engine != d.engine || a.Owner != d.owner || a.Key != key || a.StageBytes < 0 || a.StageFiles < 0 {
 		return a, ErrUnsafe
 	}
 	return a, nil
 }
 
-// 旧记录只有在原容器仍能按完整 ID 和标签核验时才补写绑定。
-func (d *docker) bindLegacy(key string) error {
-	a, err := d.admission(key)
-	if err != nil || a.Engine != "" {
-		return err
-	}
-	a.Engine, a.Owner, a.Key = d.engine, d.owner, key
-	b, err := json.Marshal(a)
-	if err != nil {
-		return err
-	}
-	tmp := d.path(key, "limits.next")
-	if err = os.WriteFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, d.path(key, "limits"))
-}
-
 // 配置收紧后仍允许观察、停止与回收存量容器。
-func (d *docker) admitted(key string) (Resources, error) {
+func (d *docker) admitted(key string) (admission, error) {
 	a, err := d.admission(key)
 	if err != nil {
-		return Resources{}, err
+		return admission{}, err
 	}
 	c := d.cfg
 	if !slices.Contains(c.Trusted, a.Image) || !a.Limits.fits(c.Max) || a.Work != c.WorkBytes || a.Temp != c.TempBytes || a.Output != c.OutputBytes || a.Log != c.LogBytes {
-		return Resources{}, ErrUnsafe
+		return admission{}, ErrUnsafe
 	}
-	return a.Limits, nil
+	return a, nil
 }
 
 func (d *docker) stageLimits(key string, s Spec, r Resources, left usage) ([]byte, error) {
-	// 在读取来源之前保存整批预留，准备失败且无法发布清理记录时仍能重算。
+	// 凭据绑定发布后的句柄，临时目录名不参与身份判定。
 	return json.Marshal(admission{
 		StageBytes: left.bytes, StageFiles: left.files,
-		Image: s.Image, Engine: d.engine, Owner: d.owner, Key: key, Limits: r,
+		Image: s.Image, OutputName: s.Output, Engine: d.engine, Owner: d.owner, Key: key, Limits: r,
 		Work: d.cfg.WorkBytes, Temp: d.cfg.TempBytes, Output: d.cfg.OutputBytes, Log: d.cfg.LogBytes,
 	})
 }
@@ -92,7 +79,7 @@ func (d *docker) stage(ctx context.Context, dir string, s Spec, left usage) erro
 	}
 	// 父目录仅宿主可写，容器仅获得预声明文件的绑定挂载。
 	output := filepath.Join(dir, "outputs", s.Output)
-	if err := os.WriteFile(output, nil, 0600); err != nil {
+	if err := writeExclusive(output); err != nil {
 		return err
 	}
 	if err := os.Chmod(output, 0666); err != nil {
@@ -137,11 +124,9 @@ func (d *docker) Cleanup(key string) error {
 		return err
 	}
 	defer unlock()
-	return d.cleanupLocked(key)
-}
-
-// 调用者持有句柄锁或独占生命周期锁，不能在 Close 内重新进入读锁。
-func (d *docker) cleanupLocked(key string) error {
+	if err = d.settlePublished(key); err != nil {
+		return err
+	}
 	r := d.budget.lookup(key)
 	if r == nil {
 		// 只有确实没有未结算占用且目标不存在时，才是幂等重试。
@@ -160,13 +145,12 @@ func (d *docker) cleanupLocked(key string) error {
 		return errors.Join(ErrUnsafe, e)
 	}
 	if d.preparing(key) {
-		// 旧的部分准备可能尚未写出 limits。已存在的绑定必须与本实例一致。
-		if _, e := d.admission(key); e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
+		if _, e := d.admission(key); e != nil {
+			return errors.Join(ErrUnsafe, e)
 		}
 		return d.discard(key)
 	}
-	removed, err := os.ReadFile(d.path(key, "removed"))
+	removed, err := d.credential(key, "removed")
 	if err != nil {
 		return errors.Join(ErrState, err)
 	}
@@ -182,22 +166,55 @@ func (d *docker) cleanupLocked(key string) error {
 	return d.beginCleanup(key, id)
 }
 
-// 目录层级只允许独占账号维护，容器从未得到父目录写权限。
-// 在引擎解析绑定路径前重新比对设备、inode 和类型，拒绝离线替换。
-func (d *docker) mountIdentity(key string) ([]byte, error) {
-	var entries []string
-	for _, base := range []string{"inputs", "outputs"} {
-		start := len(entries)
-		err := d.walkGroup(key, base, func(p string, st unix.Stat_t) error {
-			entries = append(entries, fmt.Sprintf("%s:%d:%d:%d", p, st.Dev, st.Ino, st.Mode))
-			return nil
-		})
+func writeExclusive(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// 生命周期凭据只允许从本根内的单链接普通文件读取。
+func (d *docker) credential(key, name string) ([]byte, error) {
+	fd, err := unix.Openat2(int(d.root.Fd()), key+"/"+name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	var st unix.Stat_t
+	if err = unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || int(st.Uid) != os.Getuid() || st.Size > 4096 {
+		return nil, errors.Join(ErrUnsafe, err)
+	}
+	return io.ReadAll(io.LimitReader(f, 4096))
+}
+
+// 只核验 Docker 实际绑定的源和顶层目录，输出目录只能含预声明文件。
+func (d *docker) checkMounts(key, output string) error {
+	for _, group := range []string{"inputs", "outputs"} {
+		dir, err := d.openDirectory(key + "/" + group)
 		if err != nil {
-			return nil, err
+			return errors.Join(ErrUnsafe, err)
 		}
-		if base == "outputs" && len(entries)-start != 2 {
-			return nil, ErrUnsafe
+		defer dir.Close()
+		var st unix.Stat_t
+		if err = unix.Fstat(int(dir.Fd()), &st); err != nil || int(st.Uid) != os.Getuid() || st.Mode&0777 != 0755 {
+			return errors.Join(ErrUnsafe, err)
+		}
+		if group == "outputs" {
+			names, e := dir.Readdirnames(2)
+			if e != nil || len(names) != 1 || names[0] != output {
+				return errors.Join(ErrUnsafe, e)
+			}
+			fd, e := unix.Openat2(int(dir.Fd()), output, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+			if e != nil {
+				return errors.Join(ErrUnsafe, e)
+			}
+			defer unix.Close(fd)
+			if e = unix.Fstat(fd, &st); e != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || int(st.Uid) != os.Getuid() || st.Mode&0777 != 0666 {
+				return errors.Join(ErrUnsafe, e)
+			}
 		}
 	}
-	return json.Marshal(entries)
+	return nil
 }

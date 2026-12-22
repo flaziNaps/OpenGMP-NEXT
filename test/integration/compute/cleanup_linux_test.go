@@ -312,7 +312,7 @@ func TestCleanupAdmission(t *testing.T) {
 
 // TestDiscardRollback 将部分传输失败与根不可写叠加，重连仍须保留整批预留。
 func TestDiscardRollback(t *testing.T) {
-	for _, mode := range []string{"same", "reopen", "known"} {
+	for _, mode := range []string{"same", "reopen"} {
 		t.Run(mode, func(t *testing.T) {
 			c := tiny(t)
 			r := open(t, c)
@@ -338,15 +338,6 @@ func TestDiscardRollback(t *testing.T) {
 			if mode != "same" {
 				must(t, r.Close())
 				r = open(t, c)
-			}
-			if mode == "known" {
-				keys, e := filepath.Glob(c.Root + "/[a-z2-7]*")
-				must(t, e)
-				if len(keys) != 1 {
-					t.Fatal(keys)
-				}
-				assertSettled(t, r, c, filepath.Base(keys[0]))
-				return
 			}
 			p := cleanupTarget(t, r, "preparing", spec(idle))
 			noRoom(t, r, spec(idle))

@@ -103,7 +103,7 @@ func (d *docker) Exec(ctx context.Context, key string, argv []string, ch chan<- 
 	if err = f.Close(); err != nil {
 		return Result{}, err
 	}
-	e, err := d.api.ExecCreate(ctx, s.ID, client.ExecCreateOptions{Cmd: command(d.cfg, r, argv), User: user, AttachStdout: true, AttachStderr: true})
+	e, err := d.api.ExecCreate(ctx, s.ID, client.ExecCreateOptions{Cmd: command(d.cfg, r.Limits, argv), User: user, AttachStdout: true, AttachStderr: true})
 	if err != nil {
 		return Result{}, errors.Join(err, os.Remove(marker))
 	}

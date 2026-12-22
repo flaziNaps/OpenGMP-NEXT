@@ -1,12 +1,10 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -66,7 +64,7 @@ func (d *docker) recount() error {
 	if err := d.root.Sync(); err != nil {
 		return err
 	}
-	if err := d.recoverPreparation(); err != nil {
+	if err := d.recoverPreparation(true); err != nil {
 		return err
 	}
 	dirs, err := os.ReadDir(d.cfg.Root)
@@ -136,17 +134,19 @@ func (d *docker) recount() error {
 			u = usage{intent.Bytes, intent.Files}
 		} else {
 			a, e := d.admission(key)
-			if e == nil {
-				if a.StageBytes < 0 || a.StageFiles < 0 {
-					return ErrUnsafe
+			if e != nil || u != (usage{a.StageBytes, a.StageFiles}) || err != nil {
+				return errors.Join(fmt.Errorf("%w: 句柄 %s 暂存凭据不符", ErrUnsafe, key), e, err)
+			}
+			if !d.preparing(key) {
+				data, e := d.credential(key, "creating")
+				if e != nil || string(data) != d.owner {
+					return errors.Join(ErrUnsafe, e)
 				}
-				u.bytes = max(u.bytes, a.StageBytes)
-				u.files = max(u.files, a.StageFiles)
-			} else if errors.Is(e, os.ErrNotExist) {
-				if !d.preparing(key) {
-					return fmt.Errorf("%w: 句柄 %s 缺少预算和清理凭据", ErrUnsafe, key)
+				if _, e = d.credential(key, "preparing"); !errors.Is(e, unix.ENOENT) {
+					return errors.Join(ErrUnsafe, e)
 				}
-			} else {
+			}
+			if e = d.checkMounts(key, a.OutputName); e != nil {
 				return e
 			}
 		}
@@ -155,9 +155,6 @@ func (d *docker) recount() error {
 		}
 		b.charged[key].target = target
 		b.charged[key].intent = intent
-		if err := d.restoreResponsibility(key, b.charged[key]); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -206,62 +203,5 @@ func (b Staging) CheckSpace(size, entries, blockSize int64, available, inodes ui
 	if inodes < uint64(entries)+32 {
 		return ErrBudget
 	}
-	return nil
-}
-
-// 将空间检查、额度预留和副本落盘串行化，引擎请求不持有预算锁。
-func (d *docker) prepare(ctx context.Context, key string, s Spec, r Resources, u usage) error {
-	b := &d.budget
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if d.unfinished != "" {
-		if err := d.Cleanup(d.unfinished); err != nil {
-			return err
-		}
-		d.unfinished = ""
-	}
-	if d.pending != "" {
-		if err := d.recoverPreparation(); err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	// 当前进程没有未决预留时，外来的同名对象不能进入回滚路径。
-	if _, err := os.Lstat(d.path("", prepareSlot)); !errors.Is(err, os.ErrNotExist) {
-		return errors.Join(ErrUnsafe, err)
-	}
-	limits, err := d.stageLimits(key, s, r, u)
-	if err != nil {
-		return err
-	}
-	if err := d.space(u); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	err = b.charge(key, u, d.cfg.Stage.TotalBytes, d.cfg.Stage.TotalFiles)
-	b.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(d.cfg.Root, key)
-	if err := d.publishPreparation(key, u, limits); err != nil {
-		d.pending = key
-		return errors.Join(err, d.recoverPreparation())
-	}
-	if err := d.stage(ctx, dir, s, u); err != nil {
-		return errors.Join(err, d.abortPreparation(key))
-	}
-	return nil
-}
-
-// 仅在持有 staging 和本次句柄锁时调用。失败时由下一次准入重试。
-func (d *docker) abortPreparation(key string) error {
-	if err := d.discard(key); err != nil {
-		return err
-	}
-	d.unfinished = ""
 	return nil
 }

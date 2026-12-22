@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -28,8 +29,7 @@ type docker struct {
 	closed            bool
 	locks             sync.Map
 	staging, starting chan struct{}
-	unfinished        string // 已发布但尚未交接的句柄，仅在 staging 内恢复。
-	pending           string // 仅在持有 staging 时读写，指向尚未结算的预留。
+	pending           atomic.Pointer[preparation] // 仅用于定位待收尾记录，内容由对应句柄锁保护。
 }
 
 // New 验证本机引擎能力并独占专用目录，不修改已运行的容器。
@@ -130,20 +130,20 @@ func (d *docker) acquire() error {
 	if os.IsNotExist(err) {
 		entries, e := f.ReadDir(1)
 		if len(entries) > 0 {
-			return ErrUnsafe
+			return fmt.Errorf("%w: 非空根缺少实例标记，请停服核查并使用新的空根", ErrUnsafe)
 		}
 		if e != nil && !errors.Is(e, io.EOF) {
 			return e
 		}
-		data = []byte("v2-" + rand.Text())
-		if err = os.WriteFile(marker, data, 0600); err != nil {
+		data = []byte("v3-" + rand.Text())
+		if err = writeCredential(int(f.Fd()), ".runtime-"+d.cfg.Instance, data); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(string(data), "v2-") || !filename.Match(data) {
-		return ErrUnsafe
+	if !strings.HasPrefix(string(data), "v3-") || len(data) != 29 || !filename.Match(data) {
+		return fmt.Errorf("%w: 运行根格式不受支持，请停服处置旧任务并使用新的空根", ErrUnsafe)
 	}
 	var st unix.Stat_t
 	if err = unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -169,16 +169,6 @@ func (d *docker) Close() error {
 	defer d.life.Unlock()
 	if d.closed {
 		return nil
-	}
-	// 仅处理当前进程确定未交付且补偿未确认的那一项。失败时保留
-	// 根锁和内存责任，调用方可在故障解除后重试 Close 或 Prepare。
-	if key := d.unfinished; key != "" {
-		if r := d.budget.lookup(key); r != nil && r.handoffUncertain {
-			if err := d.cleanupLocked(key); err != nil {
-				return err
-			}
-			d.unfinished = ""
-		}
 	}
 	d.closed = true
 	var err error

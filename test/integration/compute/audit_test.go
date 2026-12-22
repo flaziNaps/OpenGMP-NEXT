@@ -176,7 +176,7 @@ func TestFrames(t *testing.T) {
 	}
 }
 
-// 旧版缺少引擎绑定。以真实容器和合成的旧版登记文件验证升级边界。
+// TestLegacyIdentity 验证缺少绑定时即使原容器仍在也不能补写身份。
 func TestLegacyIdentity(t *testing.T) {
 	c := config(t)
 	ctx := t.Context()
@@ -207,11 +207,11 @@ func TestLegacyIdentity(t *testing.T) {
 		if missing {
 			_, e = a.ContainerRemove(ctx, id, client.ContainerRemoveOptions{})
 			must(t, e)
-			if e = r.Remove(ctx, k); !errors.Is(e, rt.ErrUnknown) || r.Cleanup(k) == nil {
-				t.Fatal("unbound missing ID", e)
-			}
-			must(t, os.WriteFile(path, original, 0600))
 		}
+		if e = r.Remove(ctx, k); !errors.Is(e, rt.ErrUnsafe) || r.Cleanup(k) == nil {
+			t.Fatal("unbound", e)
+		}
+		must(t, os.WriteFile(path, original, 0600))
 		finish(t, r, k)
 	}
 }

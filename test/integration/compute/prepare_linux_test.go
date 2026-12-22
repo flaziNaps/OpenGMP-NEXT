@@ -2,269 +2,21 @@ package compute
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	process "os/exec"
 	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-	"unsafe"
 
 	rt "github.com/flaziNaps/OpenGMP-NEXT/internal/compute/runtime"
 	"golang.org/x/sys/unix"
 )
-
-// 只限制当前线程。退出时销毁线程，恢复操作不会继承故障。
-func failPrepare(t *testing.T, r rt.Runtime, syscalls ...uint32) {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		filter := []unix.SockFilter{{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS}}
-		action := uint32(unix.SECCOMP_RET_ERRNO | uint32(unix.EIO))
-		if os.Getenv("OGMP_PREPARE_EXIT") != "" {
-			action = unix.SECCOMP_RET_KILL_PROCESS
-		}
-		for _, nr := range syscalls {
-			// 仅拦截凭据的独占创建，允许子进程加载动态库和读取运行时配置。
-			if nr == unix.SYS_OPENAT {
-				filter = append(filter,
-					unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: nr, Jf: 3},
-					unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 16 + 2*8},
-					unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, K: unix.O_EXCL, Jf: 1},
-					unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: action},
-					unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS})
-				continue
-			}
-			filter = append(filter,
-				unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: nr, Jf: 1},
-				unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: action})
-		}
-		filter = append(filter, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW})
-		prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-			done <- err
-			return
-		}
-		if err := unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0); err != nil {
-			done <- err
-			return
-		}
-		p, err := r.Prepare(t.Context(), spec(idle))
-		if p != nil {
-			err = errors.New("失败仍返回 Prepared")
-		}
-		done <- err
-	}()
-	if e := <-done; !errors.Is(e, unix.EIO) {
-		t.Fatalf("未命中故障：%v", e)
-	}
-}
-
-// TestPrepareIdentity 验证失败后不需要从磁盘找回 key 即可继续运行。
-func TestPrepareIdentity(t *testing.T) {
-	for _, mode := range []string{"same", "reopen"} {
-		t.Run(mode, func(t *testing.T) {
-			c := tiny(t)
-			f := proxy(t, &c, "")
-			r := open(t, c)
-			failPrepare(t, r, unix.SYS_STATX)
-			slot, slotErr := os.ReadDir(filepath.Join(c.Root, ".prepare"))
-			if f.creates.Load() != 0 {
-				t.Fatal("意外创建容器")
-			}
-			if mode == "reopen" {
-				must(t, r.Close())
-				r = open(t, c)
-			}
-			for range 2 {
-				p := cleanupTarget(t, r, "preparing", spec(idle))
-				noRoom(t, r, spec(idle))
-				must(t, r.Cleanup(p.Key()))
-				must(t, r.Cleanup(p.Key()))
-				must(t, r.Close())
-				r = open(t, c)
-			}
-			must(t, slotErr)
-			if len(slot) != 0 {
-				t.Fatal(slot)
-			}
-			entries, e := os.ReadDir(c.Root)
-			must(t, e)
-			if len(entries) != 1 {
-				t.Fatal(entries)
-			}
-		})
-	}
-}
-
-// TestPrepareExit 在 mkdir 后、首次身份读取前和发布前终止实际子进程。
-func TestPrepareExit(t *testing.T) {
-	if point := os.Getenv("OGMP_PREPARE_EXIT"); point != "" {
-		var c rt.Config
-		must(t, json.NewDecoder(os.Stdin).Decode(&c))
-		r, e := rt.New(t.Context(), c)
-		must(t, e)
-		must(t, unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}))
-		nr := uint32(unix.SYS_STATX)
-		if point == "credential" {
-			nr = unix.SYS_FCHMOD
-		}
-		if point == "publish" {
-			nr = unix.SYS_RENAMEAT2
-		}
-		if point == "restore" {
-			nr = unix.SYS_FREMOVEXATTR
-		}
-		failPrepare(t, r, nr)
-		t.Fatal("未终止")
-	}
-	for _, point := range []string{"restore", "identity", "credential", "publish"} {
-		t.Run(point, func(t *testing.T) {
-			c := tiny(t)
-			r := open(t, c)
-			must(t, r.Close())
-			b, e := json.Marshal(c)
-			must(t, e)
-			cmd := process.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPrepareExit$")
-			cmd.Env = append(os.Environ(), "OGMP_PREPARE_EXIT="+point)
-			cmd.Stdin = strings.NewReader(string(b))
-			out, e := cmd.CombinedOutput()
-			var exit *process.ExitError
-			if !errors.As(e, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != unix.SIGSYS {
-				t.Fatalf("%v %s", e, out)
-			}
-			entries, e := os.ReadDir(filepath.Join(c.Root, ".prepare"))
-			must(t, e)
-			if point == "publish" {
-				if len(entries) != 2 || entries[0].Name() != "limits" || entries[1].Name() != "preparing" {
-					t.Fatal(entries)
-				}
-			} else if len(entries) != 0 {
-				t.Fatal(entries)
-			}
-			r = open(t, c)
-			p := cleanupTarget(t, r, "preparing", spec(idle))
-			noRoom(t, r, spec(idle))
-			must(t, r.Cleanup(p.Key()))
-		})
-	}
-}
-
-// TestPrepareRollback 在回滚也失败时，必须先结算旧预留，再允许新的准入。
-func TestPrepareRollback(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		calls []uint32
-	}{
-		{"intent", []uint32{unix.SYS_FSETXATTR}},
-		{"sync", []uint32{unix.SYS_FSYNC}},
-		{"credential", []uint32{unix.SYS_OPENAT, unix.SYS_UNLINKAT}},
-		{"restore", []uint32{unix.SYS_FREMOVEXATTR}},
-		{"publish", []uint32{unix.SYS_RENAMEAT2, unix.SYS_UNLINKAT}},
-	} {
-		for _, mode := range []string{"same", "reopen"} {
-			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				c := tiny(t)
-				r := open(t, c)
-				failPrepare(t, r, tc.calls...)
-				if tc.name == "credential" {
-					slot := filepath.Join(c.Root, ".prepare")
-					entries, e := os.ReadDir(slot)
-					must(t, e)
-					if len(entries) != 0 {
-						t.Fatal(entries)
-					}
-					_, e = unix.Getxattr(slot, "user.opengmp.prepare", nil)
-					must(t, e)
-				}
-				if tc.name == "publish" {
-					entries, e := os.ReadDir(filepath.Join(c.Root, ".prepare"))
-					must(t, e)
-					if len(entries) != 2 {
-						t.Fatal(entries)
-					}
-				}
-				if mode == "reopen" {
-					must(t, r.Close())
-					r = open(t, c)
-				} else {
-					failPrepare(t, r, tc.calls...)
-				}
-				p := cleanupTarget(t, r, "preparing", spec(idle))
-				noRoom(t, r, spec(idle))
-				must(t, r.Cleanup(p.Key()))
-				must(t, r.Close())
-				r = open(t, c)
-				p = cleanupTarget(t, r, "preparing", spec(idle))
-				must(t, r.Cleanup(p.Key()))
-			})
-		}
-	}
-}
-
-// TestPrepareOwnership 检查槽位冲突、归属损坏或替换时原件不会被清理。
-func TestPrepareOwnership(t *testing.T) {
-	for _, mode := range []string{"conflict", "replace", "link", "corrupt", "foreign", "unbound"} {
-		t.Run(mode, func(t *testing.T) {
-			c := tiny(t)
-			r := open(t, c)
-			slot := filepath.Join(c.Root, ".prepare")
-			other := t.TempDir()
-			if mode == "conflict" {
-				must(t, os.Mkdir(slot, 0700))
-			} else {
-				if mode == "unbound" {
-					failPrepare(t, r, unix.SYS_STATX)
-				} else {
-					failPrepare(t, r, unix.SYS_RENAMEAT2, unix.SYS_UNLINKAT)
-				}
-				switch mode {
-				case "replace", "link", "unbound":
-					must(t, os.Rename(slot, filepath.Join(other, "original")))
-					if mode == "link" {
-						must(t, os.Symlink(other, slot))
-					} else {
-						must(t, os.Mkdir(slot, 0700))
-					}
-				case "corrupt":
-					must(t, unix.Setxattr(slot, "user.opengmp.prepare", []byte("broken"), 0))
-				case "foreign":
-					must(t, r.Close())
-					c = tiny(t)
-					r = open(t, c)
-					dst := filepath.Join(c.Root, ".prepare")
-					must(t, os.Rename(slot, dst))
-					slot = dst
-				}
-			}
-			path := filepath.Join(slot, "preparing")
-			if mode == "link" {
-				path = filepath.Join(other, "preparing")
-			}
-			must(t, os.WriteFile(path, []byte("keep"), 0600))
-			if _, e := r.Prepare(t.Context(), spec(idle)); e == nil {
-				t.Fatal("接管冲突槽位")
-			}
-			must(t, r.Close())
-			if x, e := rt.New(t.Context(), c); e == nil {
-				x.Close()
-				t.Fatal("重连接管冲突槽位")
-			}
-			b, e := os.ReadFile(path)
-			must(t, e)
-			if string(b) != "keep" {
-				t.Fatal("原件被修改")
-			}
-		})
-	}
-}
 
 // TestPrepareConcurrent 检查同进程并发恢复不会多退、漏退或影响已有句柄。
 func TestPrepareConcurrent(t *testing.T) {
@@ -341,86 +93,6 @@ func TestPrepareACL(t *testing.T) {
 	must(t, r.Cleanup(p.Key()))
 }
 
-// 复现旧版在写入根记录和默认 ACL 后、执行 mkdir 前退出的现场。
-type legacyPreparation struct {
-	Owner, Engine, Key string
-	Bytes, Files       int64
-	Target             struct {
-		Inode uint64
-		Born  unix.StatxTimestamp
-	}
-}
-
-func (p legacyPreparation) birthACL() []byte {
-	sum := sha256.Sum256([]byte(p.Owner + "\x00" + p.Engine + "\x00" + p.Key))
-	// Linux POSIX ACL xattr v2，头和各项均为小端。
-	b := binary.LittleEndian.AppendUint32(nil, 2)
-	entry := func(tag, perm uint16, id uint32) {
-		b = binary.LittleEndian.AppendUint16(b, tag)
-		b = binary.LittleEndian.AppendUint16(b, perm)
-		b = binary.LittleEndian.AppendUint32(b, id)
-	}
-	const undefined = ^uint32(0)
-	entry(1, 7, undefined)
-	for i := range uint32(5) {
-		entry(2, 0, (i+1)<<28|binary.LittleEndian.Uint32(sum[4*i:])>>4)
-	}
-	entry(4, 0, undefined)
-	entry(16, 0, undefined)
-	entry(32, 0, undefined)
-	return b
-}
-
-func storePreparation(t *testing.T, path string, p legacyPreparation) {
-	t.Helper()
-	data, e := json.Marshal(p)
-	must(t, e)
-	sum := sha256.Sum256(data)
-	must(t, unix.Setxattr(path, "user.opengmp.prepare", append(data, sum[:]...), 0))
-}
-
-// TestPrepareLegacy 检查自然继承旧 ACL 的外部目录，以及两份摘要有效但额度冲突的记录。
-func TestPrepareLegacy(t *testing.T) {
-	for _, mode := range []uint32{0700, 01700} {
-		for _, conflict := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%o/conflict=%t", mode, conflict), func(t *testing.T) {
-				c := tiny(t)
-				r := open(t, c)
-				current := cleanupTarget(t, r, "preparing", spec(idle))
-				var p legacyPreparation
-				data, e := os.ReadFile(filepath.Join(c.Root, current.Key(), "limits"))
-				must(t, e)
-				must(t, json.Unmarshal(data, &p))
-				must(t, r.Cleanup(current.Key()))
-				must(t, r.Close())
-				p.Bytes, p.Files = 4, 2
-				storePreparation(t, c.Root, p)
-				must(t, unix.Setxattr(c.Root, "system.posix_acl_default", p.birthACL(), 0))
-				slot := filepath.Join(c.Root, ".prepare")
-				must(t, unix.Mkdir(slot, mode))
-				var before, after unix.Statx_t
-				stat := func(st *unix.Statx_t) {
-					must(t, unix.Statx(unix.AT_FDCWD, slot, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, st))
-				}
-				stat(&before)
-				if conflict {
-					p.Target.Inode, p.Target.Born = before.Ino, before.Btime
-					p.Bytes = 77
-					storePreparation(t, slot, p)
-				}
-				if x, e := rt.New(t.Context(), c); e == nil {
-					x.Close()
-					t.Error("错误接管旧现场")
-				}
-				stat(&after)
-				if before.Ino != after.Ino || before.Btime != after.Btime || before.Mode != after.Mode {
-					t.Fatal("原目录变化")
-				}
-			})
-		}
-	}
-}
-
 // TestPrepareHandoff 验证成功交接的准备可以重连发现，仅显式放弃才能释放占用。
 func TestPrepareHandoff(t *testing.T) {
 	c := tiny(t)
@@ -440,4 +112,298 @@ func TestPrepareHandoff(t *testing.T) {
 	if len(keys) != 0 {
 		t.Fatal(keys)
 	}
+}
+
+// 按操作和落盘状态设置屏障，避免将别的文件同步误判为根同步。
+func interruptPreparation(t *testing.T, r rt.Runtime, c rt.Config, step string, crash bool) error {
+	t.Helper()
+	var prepared *rt.Prepared
+	run := func() error {
+		var err error
+		prepared, err = r.Prepare(t.Context(), spec(idle))
+		return err
+	}
+	var synced int
+	nr := map[string]uint32{
+		"record": unix.SYS_LINKAT, "mkdir": unix.SYS_MKDIRAT,
+		"open": unix.SYS_OPENAT2, "identity": unix.SYS_STATX,
+		"rename": unix.SYS_RENAMEAT2, "unknown": unix.SYS_RENAMEAT2, "conflict": unix.SYS_RENAMEAT2,
+		"unlink": unix.SYS_UNLINKAT, "output": unix.SYS_OPENAT, "write": unix.SYS_WRITE,
+	}[step]
+	if nr == 0 {
+		nr = unix.SYS_FSYNC
+	}
+	err := intercept(t, run, func(call prepareCall) bool {
+		switch nr {
+		case unix.SYS_FSYNC:
+			synced++
+			if synced != map[string]int{"file": 1, "root": 2, "limits": 4, "directory": 5, "published": 6, "after": 7}[step] {
+				return false
+			}
+		case unix.SYS_WRITE:
+			path, _ := os.Readlink("/proc/self/fd/" + strconv.FormatUint(call.Args[0], 10))
+			if !strings.HasPrefix(path, c.Root+"/#") {
+				return false
+			}
+		case unix.SYS_OPENAT:
+			if call.Args[2]&unix.O_EXCL == 0 {
+				return false
+			}
+			paths, _ := filepath.Glob(c.Root + "/.prepare-*/inputs/x")
+			if len(paths) != 1 {
+				return false
+			}
+		case unix.SYS_RENAMEAT2:
+			paths, e := filepath.Glob(c.Root + "/.prepare-*")
+			must(t, e)
+			if len(paths) != 1 {
+				t.Fatal(paths)
+			}
+			dst := filepath.Join(c.Root, strings.TrimPrefix(filepath.Base(paths[0]), ".prepare-"))
+			if step == "unknown" {
+				must(t, os.Rename(paths[0], dst))
+			}
+			if step == "conflict" {
+				must(t, os.Mkdir(dst, 0700))
+				return false
+			}
+		}
+		if crash {
+			os.Exit(76)
+		}
+		return true
+	}, nr)
+	if prepared != nil {
+		t.Fatal("故障后仍交出句柄", prepared.Key())
+	}
+	return err
+}
+
+func checkPreparation(t *testing.T, r rt.Runtime, c rt.Config, published bool) {
+	t.Helper()
+	keys, e := r.PreparedKeys()
+	must(t, e)
+	list, e := r.List(t.Context())
+	must(t, e)
+	if len(list) != 0 {
+		t.Fatal(list)
+	}
+	if published {
+		if len(keys) != 1 {
+			t.Fatal(keys)
+		}
+		noRoom(t, r, spec(idle))
+		assertSettled(t, r, c, keys[0])
+	} else if len(keys) != 0 {
+		t.Fatal(keys)
+	}
+	p := cleanupTarget(t, r, "preparing", spec(idle))
+	noRoom(t, r, spec(idle))
+	assertSettled(t, r, c, p.Key())
+}
+
+// TestPrepareFault 在真实 ext4 上注入单次 EIO，覆盖返回错误但重命名已生效的情况。
+func TestPrepareFault(t *testing.T) {
+	for _, step := range []string{"write", "file", "record", "root", "mkdir", "open", "identity", "limits", "output", "directory", "rename", "unknown", "published", "unlink", "after"} {
+		t.Run(step, func(t *testing.T) {
+			c := tiny(t)
+			r := open(t, c)
+			if e := interruptPreparation(t, r, c, step, false); !errors.Is(e, unix.EIO) {
+				t.Fatal(e)
+			}
+			checkPreparation(t, r, c, step == "unknown" || step == "published" || step == "unlink" || step == "after")
+		})
+	}
+}
+
+// TestPrepareExit 在指定系统调用前直接退出，父进程不先重试就重连。
+func TestPrepareExit(t *testing.T) {
+	if step := os.Getenv("OGMP_PREPARE_EXIT"); step != "" {
+		var c rt.Config
+		must(t, json.NewDecoder(os.Stdin).Decode(&c))
+		r, e := rt.New(t.Context(), c)
+		must(t, e)
+		t.Fatal(interruptPreparation(t, r, c, step, true))
+	}
+	for _, step := range []string{"write", "record", "mkdir", "open", "limits", "output", "rename", "published", "unlink", "after"} {
+		t.Run(step, func(t *testing.T) {
+			c := tiny(t)
+			must(t, open(t, c).Close())
+			data, e := json.Marshal(c)
+			must(t, e)
+			cmd := process.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPrepareExit$")
+			cmd.Env = append(os.Environ(), "OGMP_PREPARE_EXIT="+step)
+			cmd.Stdin = bytes.NewReader(data)
+			out, e := cmd.CombinedOutput()
+			var exit *process.ExitError
+			if !errors.As(e, &exit) || exit.ExitCode() != 76 {
+				t.Fatal(e, string(out))
+			}
+			_, e = os.Lstat(filepath.Join(c.Root, ".preparing.json"))
+			if os.IsNotExist(e) != (step == "write" || step == "record" || step == "after") {
+				t.Fatal(e)
+			}
+			checkPreparation(t, open(t, c), c, step == "published" || step == "unlink" || step == "after")
+		})
+	}
+}
+
+// TestPrepareEvidence 为记录构造合法校验和，单独验证身份和路径边界。
+func TestPrepareEvidence(t *testing.T) {
+	for _, step := range []string{"conflict", "bad-key", "owner", "corrupt", "orphan", "link", "nested-link", "foreign", "limits", "preparing", "record-link", "v2"} {
+		t.Run(step, func(t *testing.T) {
+			c := tiny(t)
+			r := open(t, c)
+			if err := interruptPreparation(t, r, c, "conflict", false); !errors.Is(err, unix.EEXIST) {
+				t.Fatal(err)
+			}
+			path := filepath.Join(c.Root, ".preparing.json")
+			data, e := os.ReadFile(path)
+			must(t, e)
+			var rec map[string]any
+			must(t, json.Unmarshal(data[:len(data)-32], &rec))
+			key := rec["Key"].(string)
+			tmp := filepath.Join(c.Root, ".prepare-"+key)
+			final := filepath.Join(c.Root, key)
+			if step != "conflict" {
+				must(t, os.Remove(final))
+			}
+			switch step {
+			case "bad-key", "owner":
+				if step == "bad-key" {
+					rec["Key"] = "../outside"
+				} else {
+					rec["Owner"] = "foreign"
+				}
+				body, e := json.Marshal(rec)
+				must(t, e)
+				sum := sha256.Sum256(body)
+				must(t, os.WriteFile(path, append(body, sum[:]...), 0600))
+			case "corrupt":
+				must(t, os.WriteFile(path, []byte("broken"), 0600))
+			case "orphan":
+				must(t, os.Remove(path))
+			case "link":
+				must(t, os.Rename(tmp, final))
+				must(t, os.Symlink(final, tmp))
+			case "nested-link":
+				must(t, os.Symlink("x", tmp+"/inputs/link"))
+			case "foreign":
+				must(t, os.WriteFile(tmp+"/foreign", []byte("keep"), 0600))
+			case "limits":
+				b, e := os.ReadFile(tmp + "/limits")
+				must(t, e)
+				must(t, os.WriteFile(tmp+"/limits", bytes.Replace(b, []byte(key), []byte("other"), 1), 0600))
+			case "preparing":
+				must(t, os.WriteFile(tmp+"/preparing", []byte("other"), 0600))
+			case "record-link":
+				must(t, os.Rename(path, path+".copy"))
+				must(t, os.Symlink(path+".copy", path))
+			case "v2":
+				must(t, os.WriteFile(filepath.Join(c.Root, ".runtime-local"), []byte("v2-"+key), 0600))
+			}
+			before := snap(t, c.Root)
+			if step != "v2" {
+				if _, e = r.Prepare(t.Context(), spec(idle)); e == nil {
+					t.Fatal("异常证据被认领")
+				}
+			}
+			must(t, r.Close())
+			if other, e := rt.New(t.Context(), c); e == nil {
+				other.Close()
+				t.Fatal("异常根被接受")
+			}
+			if snap(t, c.Root) != before {
+				t.Fatal("现场被修改")
+			}
+		})
+	}
+}
+
+type failedClose struct{ io.Reader }
+
+func (failedClose) Close() error { return unix.EIO }
+
+// TestPrepareCloseError 验证最后一个来源关闭失败也不能发布。
+func TestPrepareCloseError(t *testing.T) {
+	c := tiny(t)
+	r := open(t, c)
+	s := spec(idle)
+	src := s.Inputs["x"]
+	src.Open = func(context.Context) (io.ReadCloser, error) { return failedClose{strings.NewReader("3 4")}, nil }
+	s.Inputs["x"] = src
+	if p, e := r.Prepare(t.Context(), s); p != nil || !errors.Is(e, unix.EIO) {
+		t.Fatal(p, e)
+	}
+	checkPreparation(t, r, c, false)
+}
+
+// TestPreparePendingPublication 验证上次发布的记录不会阻止其他正式句柄使用或显式放弃。
+func TestPreparePendingPublication(t *testing.T) {
+	c := config(t)
+	c.Stage.TotalBytes = 8
+	c.Stage.TotalFiles = 4
+	r := open(t, c)
+	active := cleanupTarget(t, r, "preparing", spec(idle))
+	if e := interruptPreparation(t, r, c, "unlink", false); !errors.Is(e, unix.EIO) {
+		t.Fatal(e)
+	}
+	key, e := active.Create(t.Context())
+	must(t, e)
+	keys, e := r.PreparedKeys()
+	must(t, e)
+	if len(keys) != 1 || keys[0] == key {
+		t.Fatal(keys)
+	}
+	must(t, r.Cleanup(keys[0]))
+	must(t, r.Cleanup(keys[0]))
+	p := cleanupTarget(t, r, "preparing", spec(idle))
+	noRoom(t, r, spec(idle))
+	must(t, r.Cleanup(p.Key()))
+	finish(t, r, key)
+}
+
+// TestPrepareMounts 验证创建前拒绝异常的顶层挂载源和额外输出。
+func TestPrepareMounts(t *testing.T) {
+	for _, name := range []string{"inputs", "outputs", "outputs/y", "outputs/extra"} {
+		t.Run(name, func(t *testing.T) {
+			c := tiny(t)
+			r := open(t, c)
+			p := cleanupTarget(t, r, "preparing", spec(idle))
+			path := filepath.Join(c.Root, p.Key(), name)
+			if name == "outputs/extra" {
+				must(t, os.WriteFile(path, nil, 0600))
+			} else {
+				must(t, os.Rename(path, path+".saved"))
+				must(t, os.Symlink(path+".saved", path))
+			}
+			if _, e := p.Create(t.Context()); !errors.Is(e, rt.ErrUnsafe) {
+				t.Fatal(e)
+			}
+			must(t, os.Remove(path))
+			if name != "outputs/extra" {
+				must(t, os.Rename(path+".saved", path))
+			}
+			assertSettled(t, r, c, p.Key())
+		})
+	}
+}
+
+// TestPrepareDirectoryMode 验证继承的默认 ACL 缺少目录执行权限时，空目录也能回滚。
+func TestPrepareDirectoryMode(t *testing.T) {
+	c := tiny(t)
+	r := open(t, c)
+	const name = "system.posix_acl_default"
+	acl := []byte{2, 0, 0, 0, 1, 0, 6, 0, 255, 255, 255, 255, 4, 0, 0, 0, 255, 255, 255, 255, 32, 0, 0, 0, 255, 255, 255, 255}
+	must(t, unix.Setxattr(c.Root, name, acl, 0))
+	if p, e := r.Prepare(t.Context(), spec(idle)); p != nil || e == nil {
+		t.Fatal(p, e)
+	}
+	entries, e := os.ReadDir(c.Root)
+	must(t, e)
+	if len(entries) != 1 || entries[0].Name() != ".runtime-local" {
+		t.Fatal(entries)
+	}
+	must(t, unix.Removexattr(c.Root, name))
+	checkPreparation(t, r, c, false)
 }

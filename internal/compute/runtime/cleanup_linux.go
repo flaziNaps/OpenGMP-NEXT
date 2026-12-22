@@ -22,8 +22,6 @@ type reservation struct {
 	target             directoryIdentity
 	intent             *cleanupRecord
 	cleaning, unlinked bool
-	unclaimed          bool
-	handoffUncertain   bool // 撤销与补偿均报错，磁盘可能显示已交付。
 }
 
 func (b *stagingBudget) lookup(key string) *reservation {
@@ -42,7 +40,6 @@ type cleanupRecord struct {
 	Owner, Engine, Key, RemovedID string
 	Target                        directoryIdentity
 	Bytes, Files                  int64
-	Unclaimed                     bool `json:",omitempty"`
 }
 
 func (d *docker) directoryID(key string) (directoryIdentity, error) {
@@ -66,7 +63,7 @@ func (d *docker) preparing(key string) bool {
 	if unix.Lstat(d.path(key, "preparing"), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid() || st.Nlink != 1 || st.Size != int64(len(d.owner)) {
 		return false
 	}
-	data, err := os.ReadFile(d.path(key, "preparing"))
+	data, err := d.credential(key, "preparing")
 	if err != nil || string(data) != d.owner {
 		return false
 	}
@@ -79,35 +76,42 @@ func (d *docker) preparing(key string) bool {
 }
 
 // 匿名文件写入并同步后才发布，进程提前退出不留下半条记录，也不覆盖已有证据。
-func (d *docker) publishCleanup(rec *cleanupRecord) error {
+func (d *docker) publishRecord(name string, rec any) error {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	sum := sha256.Sum256(data)
-	root := int(d.root.Fd())
+	return writeCredential(int(d.root.Fd()), name, append(data, sum[:]...))
+}
+
+// 准备凭据同样使用匿名文件，恢复时可直接核验所有可见凭据，不必推断写入进度。
+func writeCredential(root int, name string, data []byte) error {
 	fd, err := unix.Openat(root, ".", unix.O_TMPFILE|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return err
 	}
-	f := os.NewFile(uintptr(fd), "cleanup")
+	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
-	if _, err = f.Write(append(data, sum[:]...)); err != nil {
+	if st, e := f.Stat(); e != nil || st.Mode().Perm() != 0600 {
+		return errors.Join(ErrUnsafe, e)
+	}
+	if _, err = f.Write(data); err != nil {
 		return err
 	}
 	if err = f.Sync(); err != nil {
 		return err
 	}
-	return unix.Linkat(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", fd), root, cleanupPrefix+rec.Key, unix.AT_SYMLINK_FOLLOW)
+	return unix.Linkat(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", fd), root, name, unix.AT_SYMLINK_FOLLOW)
 }
 
-func (d *docker) readCleanup(key string) (*cleanupRecord, error) {
-	fd, err := unix.Openat2(int(d.root.Fd()), cleanupPrefix+key, &unix.OpenHow{
+func (d *docker) readRecord(name string) ([]byte, error) {
+	fd, err := unix.Openat2(int(d.root.Fd()), name, &unix.OpenHow{
 		Flags: unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
 	if err != nil {
 		return nil, errors.Join(ErrUnsafe, err)
 	}
-	f := os.NewFile(uintptr(fd), "cleanup")
+	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	var st unix.Stat_t
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 || int(st.Uid) != os.Getuid() || st.Size > 4096 || st.Size <= sha256.Size {
@@ -119,8 +123,19 @@ func (d *docker) readCleanup(key string) (*cleanupRecord, error) {
 	}
 	body := data[:len(data)-sha256.Size]
 	sum := sha256.Sum256(body)
+	if !bytes.Equal(data[len(body):], sum[:]) {
+		return nil, ErrUnsafe
+	}
+	return body, nil
+}
+
+func (d *docker) readCleanup(key string) (*cleanupRecord, error) {
+	body, err := d.readRecord(cleanupPrefix + key)
+	if err != nil {
+		return nil, err
+	}
 	var rec cleanupRecord
-	if !bytes.Equal(data[len(body):], sum[:]) || json.Unmarshal(body, &rec) != nil ||
+	if json.Unmarshal(body, &rec) != nil ||
 		rec.Owner != d.owner || rec.Engine != d.engine || rec.Key != key || rec.Target.Inode == 0 ||
 		rec.Bytes < 0 || rec.Files < 0 || rec.RemovedID != "" && !validID.MatchString(rec.RemovedID) {
 		return nil, ErrUnsafe
@@ -138,8 +153,8 @@ func (d *docker) beginCleanup(key, id string) error {
 		return errors.Join(ErrUnsafe, err)
 	}
 	r.cleaning = true
-	rec := &cleanupRecord{Owner: d.owner, Engine: d.engine, Key: key, RemovedID: id, Target: target, Bytes: r.bytes, Files: r.files, Unclaimed: r.unclaimed}
-	if err = d.publishCleanup(rec); err != nil {
+	rec := &cleanupRecord{Owner: d.owner, Engine: d.engine, Key: key, RemovedID: id, Target: target, Bytes: r.bytes, Files: r.files}
+	if err = d.publishRecord(cleanupPrefix+key, rec); err != nil {
 		return err
 	}
 	r.intent = rec

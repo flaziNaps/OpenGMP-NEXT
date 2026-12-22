@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
+	"golang.org/x/sys/unix"
 )
 
 var validKey = regexp.MustCompile("^[a-z2-7]{26}$")
@@ -58,7 +58,7 @@ func (d *docker) recorded(key string) (string, error) {
 		return "", errors.Join(ErrUnsafe, err)
 	}
 	for _, name := range []string{"ready", "observed"} {
-		b, err := os.ReadFile(d.path(key, name))
+		b, err := d.credential(key, name)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -96,7 +96,7 @@ func (d *docker) inspect(ctx context.Context, key string) (State, error) {
 	}
 	pending := id == ""
 	if pending {
-		if data, e := os.ReadFile(d.path(key, "creating")); e != nil || string(data) != d.owner {
+		if data, e := d.credential(key, "creating"); e != nil || string(data) != d.owner {
 			return State{}, ErrUnknown
 		}
 		id, err = d.candidate(ctx, key)
@@ -201,15 +201,15 @@ func (d *docker) Start(ctx context.Context, key string) error {
 	if err = d.check(ctx); err != nil {
 		return err
 	}
-	if _, err = d.admitted(key); err != nil {
+	a, err := d.admitted(key)
+	if err != nil {
 		return err
 	}
-	expected, err := os.ReadFile(d.path(key, "mounts"))
-	if err != nil {
-		return errors.Join(ErrUnsafe, err)
+	if err = d.checkMounts(key, a.OutputName); err != nil {
+		return err
 	}
-	actual, err := d.mountIdentity(key)
-	if err != nil || !bytes.Equal(actual, expected) {
+	// 启动时拒绝异常嵌套对象，重用重连遍历，不保存逐文件身份。
+	if err = d.walkGroup(key, "inputs", func(string, unix.Stat_t) error { return nil }); err != nil {
 		return errors.Join(ErrUnsafe, err)
 	}
 	// 只串行化启动准入和提交。重连后计入本实例遗留进程及已提交但状态未明的启动。
@@ -362,9 +362,6 @@ func (d *docker) Remove(ctx context.Context, key string) error {
 			if e = os.WriteFile(d.path(key, "observed"), []byte(id), 0600); e != nil {
 				return e
 			}
-		}
-		if e = d.bindLegacy(key); e != nil {
-			return e
 		}
 		if _, err = d.api.ContainerRemove(ctx, id, client.ContainerRemoveOptions{}); err != nil {
 			return errors.Join(ErrUnknown, err)

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -18,6 +17,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 	"github.com/moby/profiles/seccomp"
+	"golang.org/x/sys/unix"
 )
 
 const ownerLabel = "org.opengmp.runtime.owner"
@@ -157,27 +157,14 @@ func (d *docker) Prepare(ctx context.Context, s Spec) (*Prepared, error) {
 	}
 	defer d.locks.Delete(key)
 	dir := filepath.Join(d.cfg.Root, key)
-	if err = d.prepare(ctx, key, s, r, u); err != nil {
-		return nil, err
-	}
-	identity, err := d.mountIdentity(key)
-	if err == nil {
-		err = os.WriteFile(d.path(key, "mounts"), identity, 0600)
-	}
-	if err != nil {
-		return nil, errors.Join(ErrUnsafe, err, d.abortPreparation(key))
-	}
 	h, err := host(d.cfg, r, dir, s.Output)
 	if err != nil {
-		return nil, errors.Join(err, d.abortPreparation(key))
+		return nil, err
 	}
 	cfg := &container.Config{Image: img.ID, User: user, WorkingDir: "/workspace", Entrypoint: []string{""}, Cmd: command(d.cfg, r, s.Argv), NetworkDisabled: true,
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}}, Labels: map[string]string{ownerLabel: d.owner, keyLabel: key}}
-	if err = ctx.Err(); err != nil {
-		return nil, errors.Join(err, d.abortPreparation(key))
-	}
-	if err = d.handoff(key); err != nil {
-		return nil, errors.Join(err, d.abortPreparation(key))
+	if err = d.prepare(ctx, key, s, r, u); err != nil {
+		return nil, err
 	}
 	return &Prepared{d, key, client.ContainerCreateOptions{Name: "ogmp-" + key, Config: cfg, HostConfig: h}}, nil
 }
@@ -197,16 +184,18 @@ func (p *Prepared) Create(ctx context.Context) (string, error) {
 	if err = d.check(ctx); err != nil {
 		return key, err
 	}
-	expected, err := os.ReadFile(d.path(key, "mounts"))
-	if err != nil {
+	if err = d.settlePublished(key); err != nil {
 		return key, err
 	}
-	actual, err := d.mountIdentity(key)
-	if err != nil || !bytes.Equal(actual, expected) {
+	a, err := d.admission(key)
+	if err != nil || !d.preparing(key) || d.path(key, "outputs/"+a.OutputName) != p.options.HostConfig.Mounts[1].Source {
 		return key, errors.Join(ErrUnsafe, err)
 	}
+	if err = d.checkMounts(key, a.OutputName); err != nil {
+		return key, err
+	}
 	// 原子交接后即使进程退出，也不能将未确认的创建当成普通暂存失败。
-	if err = os.Rename(d.path(key, "preparing"), d.path(key, "creating")); err != nil {
+	if err = unix.Renameat2(unix.AT_FDCWD, d.path(key, "preparing"), unix.AT_FDCWD, d.path(key, "creating"), unix.RENAME_NOREPLACE); err != nil {
 		return key, err
 	}
 	result, err := d.api.ContainerCreate(ctx, p.options)

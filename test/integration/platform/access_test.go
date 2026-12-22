@@ -137,6 +137,36 @@ type transfer struct {
 	Timeout bool
 }
 
+// 首次等待模拟 Docker 连接关闭，清退仍操作真实容器。
+type waitFailure struct {
+	rt.Runtime
+	mode   string
+	cancel context.CancelFunc
+	waited bool
+}
+
+func (w *waitFailure) Wait(ctx context.Context, key string) (rt.State, error) {
+	if w.waited {
+		return w.Runtime.Wait(ctx, key)
+	}
+	w.waited = true
+	switch w.mode {
+	case "deadline":
+		<-ctx.Done()
+	case "cancel":
+		w.cancel()
+	case "success":
+		return w.Runtime.Wait(ctx, key)
+	}
+	return rt.State{}, errors.Join(net.ErrClosed, rt.ErrUnknown)
+}
+
+func (w *waitFailure) Inspect(ctx context.Context, key string) (rt.State, error) {
+	// 在清退开始后才取消，验证此前的结果不受影响。
+	w.cancel()
+	return w.Runtime.Inspect(ctx, key)
+}
+
 func transferChild(t *testing.T) {
 	var in transfer
 	checkFile(t, json.NewDecoder(os.Stdin).Decode(&in))
@@ -145,9 +175,22 @@ func transferChild(t *testing.T) {
 	defer m.Close()
 	var start, end runtime.MemStats
 	runtime.ReadMemStats(&start)
-	key, e := m.Run(t.Context(), in.Ticket, rt.Spec{Image: trusted, Argv: []string{"python3", "/inputs/models/" + in.Version + "/src/main.py"}, Output: "answer"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mode := os.Getenv("WAIT_FAILURE")
+	if mode != "" {
+		m.Local = &waitFailure{Runtime: m.Local, mode: mode, cancel: cancel}
+	}
+	key, e := m.Run(ctx, in.Ticket, rt.Spec{Image: trusted, Argv: []string{"python3", "/inputs/models/" + in.Version + "/src/main.py"}, Output: "answer"})
 	runtime.ReadMemStats(&end)
 	fmt.Println("computeAlloc", end.TotalAlloc-start.TotalAlloc)
+	if mode != "" {
+		if key == "" || errors.Is(e, context.DeadlineExceeded) != (mode == "deadline") || errors.Is(e, context.Canceled) != (mode == "cancel") || errors.Is(e, net.ErrClosed) != (mode != "success") || errors.Is(e, rt.ErrUnknown) != (mode != "success") || (e == nil) != (mode == "success") {
+			t.Fatal(key, e)
+		}
+		checkFile(t, m.Local.Cleanup(key))
+		return
+	}
 	if in.Timeout {
 		if !errors.Is(e, context.DeadlineExceeded) || key == "" {
 			t.Fatal(e)
@@ -202,7 +245,7 @@ func TestAccessProcess(t *testing.T) {
 	if os.Getenv("TEST_COMPUTE") != "1" {
 		t.Skip("set TEST_COMPUTE=1")
 	}
-	cases := []string{"normal", "empty", "short", "long", "duplicate", "missing-size", "partial", "no-space", "offline-finish", "corrupt", "deny", "lost-finish", "file", "create", "finish", "running", "revoke-last", "timeout"}
+	cases := []string{"normal", "empty", "short", "long", "duplicate", "missing-size", "partial", "no-space", "offline-finish", "corrupt", "deny", "lost-finish", "file", "create", "finish", "running", "revoke-last", "timeout", "wait-deadline", "wait-cancel", "wait-engine", "wait-success"}
 	if os.Getenv("TEST_FILE_LARGE") != "" {
 		cases = append(cases, "large-16777216", "large-268435456")
 	}
@@ -347,7 +390,10 @@ func TestAccessProcess(t *testing.T) {
 			if fault == "no-space" {
 				cmd.Env = append(cmd.Env, "COMPUTE_STAGE_FREE_BYTES=9223372036854775807")
 			}
-			if fault == "timeout" {
+			if mode, ok := strings.CutPrefix(fault, "wait-"); ok {
+				cmd.Env = append(cmd.Env, "WAIT_FAILURE="+mode)
+			}
+			if fault == "timeout" || fault == "wait-deadline" {
 				cmd.Env = append(cmd.Env, "COMPUTE_TIMEOUT=2s")
 			}
 			b, _ := json.Marshal(transfer{ticket, v, reject, fault == "timeout"})
@@ -395,7 +441,7 @@ func TestAccessProcess(t *testing.T) {
 				}
 			}
 
-			if reject || size > 0 || fault == "empty" || fault == "offline-finish" || fault == "normal" || fault == "lost-finish" || fault == "revoke-last" || fault == "timeout" {
+			if strings.HasPrefix(fault, "wait-") || reject || size > 0 || fault == "empty" || fault == "offline-finish" || fault == "normal" || fault == "lost-finish" || fault == "revoke-last" || fault == "timeout" {
 				stop := measureRSS(t, size, cmd.Process.Pid)
 				if e = cmd.Wait(); e != nil {
 					if strings.Contains(logs.String(), ticket.Token) || strings.Contains(logs.String(), secret) {
@@ -483,14 +529,33 @@ func TestAccessProcess(t *testing.T) {
 					f.assertDB(t, "SELECT closed_at IS NOT NULL FROM data_access")
 				}
 				keys, _ := filepath.Glob(root + "/[a-z2-7]*")
-				if len(keys) != 1 {
-					t.Fatal(keys)
+				var k string
+				if fault == "file" {
+					if len(keys) != 0 {
+						t.Fatal("输入尚未完成就发布", keys)
+					}
+					tmp, e := filepath.Glob(root + "/.prepare-*")
+					if e != nil || len(tmp) != 1 {
+						t.Fatal(tmp, e)
+					}
+				} else {
+					if len(keys) != 1 {
+						t.Fatal(keys)
+					}
+					k = filepath.Base(keys[0])
 				}
-				k := filepath.Base(keys[0])
 				for range 2 {
 					runner, e := compute.Open(ctx)
 					checkFile(t, e)
-					if fault == "file" || fault == "finish" {
+					if fault == "file" {
+						keys, e := runner.Local.PreparedKeys()
+						checkFile(t, e)
+						entries, e := os.ReadDir(root)
+						checkFile(t, e)
+						if len(keys) != 0 || len(entries) != 1 || entries[0].Name() != ".runtime-local" {
+							t.Fatal(keys, entries)
+						}
+					} else if fault == "finish" {
 						checkFile(t, runner.Local.Cleanup(k))
 					} else {
 						if fault == "create" && runner.Local.Start(ctx, k) == nil {

@@ -17,7 +17,7 @@ type Runner struct {
 	timeout time.Duration
 }
 
-// Open 打开本地实例。重连后由调用方核对 Local.List 和本地目录，不自动执行命令。
+// Open 打开本地实例。重连后由调用方核对 Local.List 和 Local.PreparedKeys，不自动执行命令。
 func Open(ctx context.Context) (*Runner, error) {
 	c, e := newClient()
 	if e != nil {
@@ -52,6 +52,7 @@ func (r *Runner) prepare(ctx context.Context, t delivery.Ticket, s rt.Spec) (*rt
 }
 
 // Run 消耗一张票，按可信命令执行一次。返回非空句柄时需保留结果或核对未决状态。
+// 从创建到等待期间的超时和取消可用 errors.Is 判断，独立清退不延长执行期限。
 // 确认终止后移除容器，结果由调用方通过 Local.OpenResult 和 Local.Cleanup 管理。
 func (r *Runner) Run(ctx context.Context, t delivery.Ticket, s rt.Spec) (string, error) {
 	if !delivery.UUID(t.ID) || len(t.Token) != 52 {
@@ -72,18 +73,22 @@ func (r *Runner) Run(ctx context.Context, t delivery.Ticket, s rt.Spec) (string,
 	defer cancel()
 	key, e := p.Create(run)
 	if e != nil {
-		if key != "" && run.Err() != nil && !errors.Is(e, rt.ErrUnknown) {
+		cause := run.Err()
+		e = errors.Join(e, cause)
+		if key != "" && cause != nil && !errors.Is(e, rt.ErrUnknown) {
 			return key, errors.Join(e, r.Local.Cleanup(key))
 		}
 		return key, e
 	}
-	e = r.Local.Start(run, key)
-	if e == nil {
-		var state rt.State
+	var state rt.State
+	if e = r.Local.Start(run, key); e == nil {
 		state, e = r.Local.Wait(run, key)
-		if e == nil && (state.ExitCode != 0 || state.OOM) {
-			e = errors.New("container failed")
-		}
+	}
+	// Docker 可能只报告连接关闭。清退期间到期不能改写已确定的执行结果。
+	if e != nil {
+		e = errors.Join(e, run.Err())
+	} else if state.ExitCode != 0 || state.OOM {
+		e = errors.New("container failed")
 	}
 	cleanup, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	defer stop()
@@ -95,7 +100,10 @@ func (r *Runner) Run(ctx context.Context, t delivery.Ticket, s rt.Spec) (string,
 func Retire(ctx context.Context, r rt.Runtime, key string) error {
 	s, e := r.Inspect(ctx, key)
 	if e != nil {
-		return r.Remove(ctx, key)
+		if removeErr := r.Remove(ctx, key); removeErr != nil {
+			return errors.Join(e, removeErr)
+		}
+		return nil
 	}
 	if s.Status == "running" {
 		if e = r.Stop(ctx, key); e != nil {

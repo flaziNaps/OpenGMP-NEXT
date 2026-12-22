@@ -141,12 +141,13 @@ type Result struct {
 // Runtime 只接受本实例生成的句柄。每个容器只启动一次，可串行执行多次命令。
 // Exec 独占容器，取消、超时或输出异常会强制停止整个容器。
 // Close 要求所有调用已返回，保留已交付的文件和容器。
-// 未交付准备的回滚责任无法持久化时，Close 尝试结算，失败则保留根锁供重试。
+// 未发布副本由下次准入或重连恢复，已发布副本须由调用方显式处置。
 type Runtime interface {
 	Images(context.Context) ([]string, error)
 	Exists(context.Context, string) (bool, error)
 	Pull(context.Context, string) error
-	// Prepare 返回时整批输入已关闭并完成校验。调用方随后可创建容器或显式清理。
+	// Prepare 成功时已关闭来源并原子发布副本。发布后收尾失败会返回错误，
+	// 调用方可用 PreparedKeys 核对并显式放弃尚未创建的句柄。
 	Prepare(context.Context, Spec) (*Prepared, error)
 	// Create 出错仍可能返回有效句柄。ErrUnknown 表示创建结果未确认，
 	// 必须保留句柄并核对 List 和 Inspect，禁止盲目重复创建。
