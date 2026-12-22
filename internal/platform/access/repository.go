@@ -8,13 +8,16 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/delivery"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/inputpath"
+	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/file"
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/model"
 )
@@ -23,6 +26,8 @@ import (
 type Service struct {
 	Pool  *pgxpool.Pool
 	Files *file.Service
+	// TicketMaxBytes 使用启动配置。直接构造时零值按相同规则读取环境。
+	TicketMaxBytes int64
 }
 
 // Selection 接受三类资产，身份必须来自上游认证上下文。
@@ -35,8 +40,16 @@ func digest(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
 
 // Issue 仅供已认证的内部业务层调用，拒绝空集合、重复编号及任何不完整的交付。
 func (s Service) Issue(ctx context.Context, owner string, q Selection) (delivery.Ticket, error) {
+	limit := s.TicketMaxBytes
+	if limit == 0 {
+		var err error
+		limit, err = config.LoadTicketMaxBytes()
+		if err != nil {
+			return delivery.Ticket{}, err
+		}
+	}
 	n := len(q.Files) + len(q.Datasets) + len(q.Versions)
-	if !delivery.UUID(owner) || n == 0 || n > 2000 {
+	if limit < 0 || !delivery.UUID(owner) || n == 0 || n > 2000 {
 		return delivery.Ticket{}, denied
 	}
 	for _, ids := range [][]string{q.Files, q.Datasets, q.Versions} {
@@ -117,7 +130,7 @@ func (s Service) Issue(ctx context.Context, owner string, q Selection) (delivery
 				seen["f"+id] = true
 				path = "files/" + id + "/" + name
 			}
-			if _, ok := paths.Add(path); !ok || size < 0 || size > 5_000_000_000-bytes || !delivery.ValidSHA(hash) {
+			if _, ok := paths.Add(path); !ok || size < 0 || size > limit-bytes || !delivery.ValidSHA(hash) {
 				return denied
 			}
 			bytes += size
@@ -170,12 +183,65 @@ func (s Service) close(ctx context.Context, id, predicate string, value any) err
 	return e
 }
 
-// Sweep 每次至多清除一百张结束或过期满一天的授权。删除准入不依赖扫描。
+// Sweep 在五秒内最多处理五批历史，每批独立提交。文件删除准入不依赖扫描。
 func (s Service) Sweep(ctx context.Context) error {
-	_, e := s.Pool.Exec(ctx, `DELETE FROM data_access WHERE id IN (
+	return s.sweep(ctx, slog.Default())
+}
+
+func (s Service) sweep(parent context.Context, logger *slog.Logger) error {
+	const batchSize = 100
+	const maxBatches = 5
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	var deleted int64
+	var batches int
+	reason := "limit"
+	level := slog.LevelInfo
+	var code string
+	defer func() {
+		logger.Log(parent, level, "交付历史清理", "deleted", deleted, "batches", batches, "elapsed", time.Since(start), "stop", reason, "sqlstate", code)
+	}()
+	for batches < maxBatches {
+		var n int64
+		// 级联删除仍可能等待子表锁。将剩余时间同时交给数据库，连接断开也不会无限等待。
+		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			ms := time.Until(deadline).Milliseconds()
+			if ms < 1 {
+				return context.DeadlineExceeded
+			}
+			if _, err := tx.Exec(ctx, "SELECT set_config('statement_timeout',$1,true)", strconv.FormatInt(ms, 10)); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `DELETE FROM data_access WHERE id IN (
  SELECT id FROM data_access WHERE coalesce(closed_at,expires_at)<statement_timestamp()-interval '1 day'
- ORDER BY coalesce(closed_at,expires_at) LIMIT 100 FOR UPDATE SKIP LOCKED)`)
-	return e
+ ORDER BY coalesce(closed_at,expires_at),id LIMIT $1 FOR UPDATE SKIP LOCKED)`, batchSize)
+			n = tag.RowsAffected()
+			return err
+		})
+		if err != nil {
+			level = slog.LevelWarn
+			reason = "database_error"
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) {
+				code = pgErr.Code
+			}
+			if ctx.Err() != nil {
+				reason = ctx.Err().Error()
+			} else if code == "57014" || errors.Is(err, context.DeadlineExceeded) {
+				reason = "deadline"
+			}
+			return err
+		}
+		batches++
+		deleted += n
+		if n < batchSize {
+			reason = "drained_or_locked"
+			break
+		}
+	}
+	return nil
 }
 
 const readable = " id=$1::text::uuid AND digest=$2 AND closed_at IS NULL AND expires_at>clock_timestamp()"

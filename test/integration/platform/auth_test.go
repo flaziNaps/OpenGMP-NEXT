@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -114,7 +115,7 @@ func browser(t testing.TB) *http.Client {
 // infrastructure 连接真实 PostgreSQL 和 Redis。每次测试使用单独的数据库结构，结束时清理。
 func infrastructure(t *testing.T) (*pgxpool.Pool, *redis.Client) {
 	t.Helper()
-	return migratedInfrastructure(t, 7)
+	return migratedInfrastructure(t, 0)
 }
 
 func migratedInfrastructure(t *testing.T, version int) (*pgxpool.Pool, *redis.Client) {
@@ -155,13 +156,25 @@ func migratedInfrastructure(t *testing.T, version int) (*pgxpool.Pool, *redis.Cl
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, name := range []string{"000001_create_users.up.sql", "000002_create_projects.up.sql", "000003_create_files.up.sql", "000004_create_datasets.up.sql", "000005_create_models.up.sql", "000006_data_access.up.sql", "000007_delivery.up.sql"}[:version] {
-		migration, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
-		if err != nil {
+	if version == 0 {
+		if _, err := pool.Exec(ctx, migrationSQL(t, "fresh")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, string(migration)); err != nil {
-			t.Fatalf("apply migration %s: %v", name, err)
+	} else {
+		// 仅历史夹具复现原编号链，正常测试与本地新库共用入口。
+		files, err := filepath.Glob("../../../migrations/*.up.sql")
+		if err != nil || len(files) < version {
+			t.Fatal("missing historical migrations", err)
+		}
+		for i, path := range files[:version] {
+			if !strings.HasPrefix(filepath.Base(path), fmt.Sprintf("%06d_", i+1)) {
+				t.Fatal(path)
+			}
+			sql, err := os.ReadFile(path)
+			checkFile(t, err)
+			if _, err := pool.Exec(ctx, string(sql)); err != nil {
+				t.Fatal(path, err)
+			}
 		}
 	}
 	rdb := redis.NewClient(&redis.Options{
@@ -718,4 +731,11 @@ func TestPortalTrust(t *testing.T) {
 			}
 		})
 	}
+}
+
+func migrationSQL(t *testing.T, source string) string {
+	t.Helper()
+	sql, err := exec.Command("../../../scripts/migrate", source, "--sql").Output()
+	checkFile(t, err)
+	return string(sql)
 }

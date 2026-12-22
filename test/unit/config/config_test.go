@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/flaziNaps/OpenGMP-NEXT/internal/platform/config"
@@ -40,6 +42,7 @@ func TestProductionConfig(t *testing.T) {
 		{"AUTH_COOKIE_NAME", "bad cookie"},
 		{"AUTH_STATE_TTL", "0s"},
 		{"AUTH_SESSION_TTL", "-1h"},
+		{"ACCESS_TICKET_MAX_BYTES", ""},
 		{"AUTH_LOGIN_LIMIT_PER_MINUTE", "0"},
 	} {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
@@ -67,5 +70,29 @@ func TestDevelopmentCallbackOnlyOnLoopback(t *testing.T) {
 	cfg.Issuer = "http://localhost:9000/oidc"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("untrusted development issuer accepted")
+	}
+}
+
+// TestTicketBytes 验证缺省值、显式空值和十进制字节范围。
+func TestTicketBytes(t *testing.T) {
+	const key = "ACCESS_TICKET_MAX_BYTES"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := config.LoadTicketMaxBytes(); err != nil || n != 5_000_000_000 {
+		t.Fatal(n, err)
+	}
+	for _, v := range []string{"", "0", "-1", "1GB", "9223372036854775808"} {
+		t.Setenv(key, v)
+		if _, err := config.LoadTicketMaxBytes(); err == nil {
+			t.Fatal(v)
+		}
+	}
+	for _, n := range []int64{1, 6000000000, 9223372036854775807} {
+		t.Setenv(key, strconv.FormatInt(n, 10))
+		if got, err := config.LoadTicketMaxBytes(); err != nil || got != n {
+			t.Fatal(got, err)
+		}
 	}
 }

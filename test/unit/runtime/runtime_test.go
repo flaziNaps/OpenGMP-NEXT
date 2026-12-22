@@ -59,6 +59,14 @@ func TestOffline(t *testing.T) {
 
 func TestEnvironment(t *testing.T) {
 	t.Setenv("COMPUTE_TRUSTED", "docker.io/library/python@sha256:"+strings.Repeat("a", 64))
+	for _, v := range []string{"", "0", "-1", "1GB", "9223372036854775808"} {
+		t.Run("runBytes="+v, func(t *testing.T) {
+			t.Setenv("COMPUTE_STAGE_RUN_BYTES", v)
+			if _, err := rt.LoadConfig(); !errors.Is(err, rt.ErrInvalid) {
+				t.Fatal(err)
+			}
+		})
+	}
 	t.Setenv("COMPUTE_CPU", "2")
 	t.Setenv("COMPUTE_TIMEOUT", "1m")
 	c, err := rt.LoadConfig()

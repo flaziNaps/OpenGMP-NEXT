@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case ${1-} in
+  unit|platform|compute|full) mode=$1 ;;
+  *) echo "用法：scripts/test unit|platform|compute|full。platform 需要隔离的 TEST_DATABASE_URL 和 TEST_REDIS_ADDR，compute 需要 Linux Docker，full 还需要 CGO、C 编译器和大文件空间。" >&2; exit 2 ;;
+esac
+[[ $# == 1 ]] || exit 2
+command -v go >/dev/null
+if [[ $mode == platform || $mode == full ]]; then
+  : "${TEST_DATABASE_URL:?需要隔离 PostgreSQL}" "${TEST_REDIS_ADDR:?需要隔离 Redis}"
+fi
+if [[ $mode == compute || $mode == full ]]; then
+  [[ $(uname -s) == Linux ]]
+  docker info >/dev/null
+  export TEST_COMPUTE=1
+fi
+
+# 只有实际通过的用例才计入覆盖。保留管道失败，并拒绝零命中和跳过。
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+suite() {
+  local required=$1
+  shift
+  go test -count=1 -v -timeout=30m "$@" | tee "$log"
+  awk -v required="$required" '
+    $1=="---" && $2=="PASS:" {passed[$3]++}
+    $1=="---" && ($2=="SKIP:" || $2=="FAIL:") {bad=1}
+    END {
+      n=split(required,names," ")
+      for(i=1;i<=n;i++) if(!(names[i] in passed)) {
+        print "缺少通过记录",names[i] > "/dev/stderr"
+        bad=1
+      }
+      if(!length(passed) || bad) exit 1
+    }' "$log"
+}
+case $mode in
+  unit) suite TestTicketBytes ./test/unit/... ;;
+  platform)
+    suite "TestDeliveryBaseline TestDeliveryUpgrade TestAccessSweep" \
+      -skip '^(TestAccessProcess|TestRunnerSlots|TestDeliveryBudget|TestFileStreaming)$' ./test/integration/platform ;;
+  compute) suite "TestCleanupMatrix TestCleanupCrash TestGuardMismatch TestStageBudget" ./test/integration/compute ;;
+  full)
+    [[ $(go env CGO_ENABLED) == 1 ]] || { echo "需要 CGO_ENABLED=1" >&2; exit 1; }
+    command -v "$(go env CC)" >/dev/null
+    # 复用隔离夹具验证连接、建 schema 权限和 Redis，避免跑完容器测试才发现缺依赖。
+    go test -count=1 -timeout=30s -run '^TestDeliveryBaseline$' ./test/integration/platform
+    export TEST_FILE_LARGE=1
+    required="TestTicketBytes TestDefaultStageCount TestTicketCount TestDeliveryBaseline TestDeliveryUpgrade TestAccessSweep TestSweepRecovery TestFileStreaming TestRunnerSlots TestGuardMismatch/main TestGuardMismatch/exec TestReconnectedLimit"
+    for name in normal timeout wait-deadline wait-cancel wait-engine wait-success large-16777216 large-268435456; do
+      required+=" TestAccessProcess/$name"
+    done
+    for phase in preparing removed; do
+      for step in chmod landlock linkat file before partial directory after; do
+        required+=" TestCleanupMatrix/$phase/$step/same TestCleanupMatrix/$phase/$step/restart"
+      done
+      for step in before partial directory after; do required+=" TestCleanupCrash/$phase/$step"; done
+    done
+    for name in platform manifest directories exact metadata; do required+=" TestDeliveryBudget/$name"; done
+    echo "普通全仓"
+    SECONDS=0
+    suite "$required" -p 1 ./...
+    echo "普通全仓通过，耗时 ${SECONDS}s"
+    echo "竞态全仓"
+    SECONDS=0
+    suite "$required" -p 1 -race ./...
+    echo "竞态全仓通过，耗时 ${SECONDS}s" ;;
+esac

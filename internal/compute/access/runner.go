@@ -19,11 +19,11 @@ type Runner struct {
 
 // Open 打开本地实例。重连后由调用方核对 Local.List 和 Local.PreparedKeys，不自动执行命令。
 func Open(ctx context.Context) (*Runner, error) {
-	c, e := newClient()
+	cfg, e := rt.LoadConfig()
 	if e != nil {
 		return nil, e
 	}
-	cfg, e := rt.LoadConfig()
+	c, e := newClient(cfg.Stage.RunBytes)
 	if e != nil {
 		return nil, e
 	}

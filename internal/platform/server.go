@@ -57,7 +57,7 @@ func Serve(ctx context.Context, listener net.Listener, cfg config.Config, limits
 		return errors.New("file initialization failed: check migrations, storage binding and usage")
 	}
 	if _, enabled := os.LookupEnv("ACCESS_SECRET_FILE"); enabled {
-		stop, e := (access.Service{Pool: pool, Files: files}).Listen(ctx, logger)
+		stop, e := (access.Service{Pool: pool, Files: files, TicketMaxBytes: cfg.TicketMaxBytes}).Listen(ctx, logger)
 		if e != nil {
 			return e
 		}

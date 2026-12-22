@@ -21,11 +21,12 @@ import (
 type client struct {
 	base, secret string
 	http         *http.Client
+	runBytes     int64
 }
 
 var refused = errors.New("access request failed")
 
-func newClient() (client, error) {
+func newClient(runBytes int64) (client, error) {
 	addr, secret, e := delivery.Config()
 	if e != nil {
 		return client{}, e
@@ -33,7 +34,7 @@ func newClient() (client, error) {
 	return client{"http://" + addr + "/internal/access/", secret, &http.Client{
 		Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{DisableCompression: true, MaxConnsPerHost: 4, MaxResponseHeaderBytes: 8192, ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second},
-	}}, nil
+	}, runBytes}, nil
 }
 
 func (c client) request(ctx context.Context, op string, q delivery.Request, token string) (io.ReadCloser, error) {
@@ -115,8 +116,11 @@ func (c client) sources(ctx context.Context, t delivery.Ticket, s *rt.Spec) erro
 	var total int64
 	for _, entry := range reply.Entries {
 		parts := strings.SplitN(entry.Path, "/", 3)
-		if _, ok := paths.Add(entry.Path); !ok || len(parts) != 3 || !delivery.UUID(parts[1]) || !delivery.UUID(entry.File) || !delivery.ValidSHA(entry.SHA) || entry.Size == nil || *entry.Size < 0 || *entry.Size > 5_000_000_000-total {
+		if _, ok := paths.Add(entry.Path); !ok || len(parts) != 3 || !delivery.UUID(parts[1]) || !delivery.UUID(entry.File) || !delivery.ValidSHA(entry.SHA) || entry.Size == nil || *entry.Size < 0 {
 			return refused
+		}
+		if *entry.Size > c.runBytes-total {
+			return rt.ErrBudget
 		}
 		total += *entry.Size
 		switch parts[0] {

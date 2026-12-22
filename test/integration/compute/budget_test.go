@@ -7,6 +7,7 @@ import (
 	process "os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	rt "github.com/flaziNaps/OpenGMP-NEXT/internal/compute/runtime"
@@ -133,4 +134,19 @@ func TestStageWriteFailure(t *testing.T) {
 	key, e = r.Create(t.Context(), s)
 	must(t, e)
 	finish(t, r, key)
+}
+
+// TestDefaultStageCount 用空文件隔离默认数量限制，验证拒绝后可全额使用预算。
+func TestDefaultStageCount(t *testing.T) {
+	r := open(t, config(t))
+	s := spec(idle)
+	s.Inputs = make(map[string]rt.Source)
+	for i := range 1001 {
+		s.Inputs[strconv.Itoa(i)] = rt.Bytes(nil)
+	}
+	rejectBudget(t, r, s)
+	delete(s.Inputs, "1000")
+	p, e := r.Prepare(t.Context(), s)
+	must(t, e)
+	must(t, r.Cleanup(p.Key()))
 }

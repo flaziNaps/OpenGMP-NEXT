@@ -1022,9 +1022,10 @@ func TestAccessMembership(t *testing.T) {
 	}
 	f.exec(t, "UPDATE files SET status='DELETING' WHERE id=$1::text::uuid", b)
 	deny()
-	f.exec(t, "UPDATE files SET status='READY',size_bytes=5000000000 WHERE id=$1::text::uuid", b)
+	f.exec(t, "UPDATE files SET status='READY' WHERE id=$1::text::uuid", b)
+	s.TicketMaxBytes = 2
 	deny()
-	f.exec(t, "UPDATE files SET size_bytes=1 WHERE id=$1::text::uuid", b)
+	s.TicketMaxBytes = 3
 	f.exec(t, "UPDATE model_version_files SET path='dir/%2e'")
 	deny()
 	f.exec(t, "UPDATE model_version_files SET path='dir/local'")
@@ -1037,4 +1038,181 @@ func TestAccessMembership(t *testing.T) {
 	checkFile(t, s.Revoke(ctx, f.owner, ticket.ID))
 	f.api(t, "DELETE", datasets+"/"+d, "", 204)
 	f.api(t, "DELETE", "/files/"+a, "", 409)
+}
+
+// TestTicketCopies 仅合成元数据，检查同一文件的多份目标和整数边界。
+func TestTicketCopies(t *testing.T) {
+	f := filesApp(t, nil)
+	a := f.upload(t, "")
+	s := access.Service{Pool: f.db, Files: f.service}
+	q := access.Selection{Files: []string{a}, Datasets: []string{f.dataset(t, a)}}
+	for _, tc := range []struct {
+		size, limit int64
+		ok          bool
+	}{{0, 1, true}, {2, 3, false}, {2, 4, true}, {1 << 62, 1<<63 - 1, false}} {
+		f.exec(t, "UPDATE files SET size_bytes=$1", tc.size)
+		s.TicketMaxBytes = tc.limit
+		ticket, e := s.Issue(t.Context(), f.owner, q)
+		if (e == nil) != tc.ok {
+			t.Fatal(tc, e)
+		}
+		if tc.ok {
+			checkFile(t, s.Revoke(t.Context(), f.owner, ticket.ID))
+		}
+		f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access WHERE closed_at IS NULL)")
+	}
+	t.Setenv("ACCESS_TICKET_MAX_BYTES", "1")
+	s.TicketMaxBytes = 0
+	f.exec(t, "UPDATE files SET size_bytes=1")
+	if _, e := s.Issue(t.Context(), f.owner, q); e == nil {
+		t.Fatal("zero service bypass")
+	}
+}
+
+// TestDeliveryBudget 在真实回环链路核对写盘前的预算，合成大清单只探测首次打开。
+func TestDeliveryBudget(t *testing.T) {
+	if os.Getenv("TEST_COMPUTE") != "1" {
+		t.Skip("set TEST_COMPUTE=1")
+	}
+	for _, tc := range []struct {
+		name          string
+		platform, run int64
+		reads         int32
+	}{
+		{"platform", 1, 8194, 0},
+		{"manifest", 2, 1, 0},
+		{"directories", 2, 8193, 0},
+		{"exact", 2, 8194, 1},
+		{"metadata", 5_600_000_000, 5_600_000_000 + 8*4096, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := filesApp(t, func(c *config.File) { c.MaxSize = 800000000; c.Quota = 10000000000 })
+			ctx := t.Context()
+			a := f.upload(t, "12")
+			q := access.Selection{Files: []string{a}}
+			s := access.Service{Pool: f.db, Files: f.service}
+			large := tc.name == "metadata"
+			if large {
+				q.Files = nil
+				for range 7 {
+					q.Datasets = append(q.Datasets, f.dataset(t, a))
+				}
+				f.exec(t, "UPDATE files SET size_bytes=800000000")
+				if _, e := s.Issue(ctx, f.owner, q); e == nil {
+					t.Fatal("default accepted")
+				}
+				f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access)")
+			}
+			t.Setenv("ACCESS_TICKET_MAX_BYTES", fmt.Sprint(tc.platform))
+			cfg, e := config.LoadTicketMaxBytes()
+			checkFile(t, e)
+			s.TicketMaxBytes = cfg
+			ticket, e := s.Issue(ctx, f.owner, q)
+			if tc.name == "platform" {
+				if e == nil {
+					t.Fatal("issued")
+				}
+				f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access)")
+				return
+			}
+			checkFile(t, e)
+			if large {
+				f.assertDB(t, "SELECT count(*)=7 AND sum(size_bytes)=5600000000 FROM access_entries")
+			}
+			secret := rand.Text() + rand.Text()
+			h := s.Handler(secret)
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/internal/access/file" {
+					reads.Add(1)
+					if large {
+						w.WriteHeader(503)
+						return
+					}
+				}
+				h.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "service")
+			checkFile(t, os.WriteFile(path, []byte(secret), 0600))
+			root := t.TempDir()
+			checkFile(t, os.Chmod(root, 0700))
+			t.Setenv("ACCESS_SECRET_FILE", path)
+			t.Setenv("ACCESS_PORT", strings.Split(server.URL, ":")[2])
+			t.Setenv("COMPUTE_ROOT", root)
+			t.Setenv("COMPUTE_TRUSTED", trusted)
+			t.Setenv("COMPUTE_STAGE_RUN_BYTES", fmt.Sprint(tc.run))
+			t.Setenv("COMPUTE_STAGE_TOTAL_BYTES", fmt.Sprint(tc.run))
+			r, e := compute.Open(ctx)
+			checkFile(t, e)
+			defer r.Close()
+			key, e := r.Run(ctx, ticket, rt.Spec{Image: trusted, Argv: []string{"python3", "-c", "open('/outputs/y','w').write('ok')"}, Output: "y"})
+			t.Logf("run=%d file requests=%d created=%t", tc.run, reads.Load(), key != "")
+			if tc.name == "exact" {
+				checkFile(t, e)
+				checkFile(t, r.Local.Cleanup(key))
+			} else if key != "" || e == nil || (!large && !errors.Is(e, rt.ErrBudget)) {
+				t.Fatal("unexpected launch", e)
+			}
+			if reads.Load() != tc.reads {
+				t.Fatal(reads.Load(), e)
+			}
+			f.assertDB(t, "SELECT count(*)=1 AND bool_and(closed_at IS NOT NULL) FROM data_access")
+			keys, e := r.Local.PreparedKeys()
+			checkFile(t, e)
+			states, e := r.Local.List(ctx)
+			checkFile(t, e)
+			// 使用刚好占满实例额度的预留探测退款，元数据场景在首次打开时主动中断。
+			probe := rt.Bytes(nil)
+			probe.Size = tc.run
+			if large {
+				// 大清单的单文件上限仍为 800 MB，按原目录结构用多份来源探测。
+				probe.Size = 800_000_000
+			}
+			probe.Open = func(context.Context) (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF }
+			spec := rt.Spec{Image: trusted, Argv: []string{"python3"}, Output: "y", Inputs: map[string]rt.Source{"probe": probe}}
+			if large {
+				spec.Inputs = map[string]rt.Source{}
+				for i := range 7 {
+					spec.Inputs[fmt.Sprintf("datasets/%d/probe", i)] = probe
+				}
+			}
+			if _, err := r.Local.Prepare(ctx, spec); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatal("reservation probe", err)
+			}
+			if len(keys)+len(states) != 0 {
+				t.Fatal("residual preparation or container")
+			}
+		})
+	}
+}
+
+// TestTicketCount 将选择数与展开份数分别压到边界，所有文件均为零字节。
+func TestTicketCount(t *testing.T) {
+	f := filesApp(t, nil)
+	s := access.Service{Pool: f.db, Files: f.service}
+	a := f.upload(t, "")
+	d := f.dataset(t, a)
+	f.exec(t, `INSERT INTO files(id,owner_id,storage_key,original_name,name,media_type,reserved_bytes,status,size_bytes,sha256)
+ SELECT gen_random_uuid(),owner_id,gen_random_uuid(),'x',i::text,media_type,0,status,0,sha256
+ FROM files,generate_series(1,2000) i`)
+	var ids []string
+	checkFile(t, f.db.QueryRow(t.Context(), "SELECT array_agg(id::text ORDER BY name) FROM files").Scan(&ids))
+	if len(ids) != 2001 {
+		t.Fatal(len(ids))
+	}
+	f.exec(t, "INSERT INTO dataset_files SELECT $1::text::uuid,id,now() FROM files WHERE name<>'a.dat'", d)
+	for _, q := range []access.Selection{{Files: ids}, {Datasets: []string{d}}} {
+		if _, err := s.Issue(t.Context(), f.owner, q); err == nil {
+			t.Fatal("accepted 2001")
+		}
+	}
+	f.assertDB(t, "SELECT NOT EXISTS(SELECT FROM data_access)")
+	f.exec(t, "DELETE FROM dataset_files WHERE file_id=$1::text::uuid", a)
+	for _, q := range []access.Selection{{Files: ids[:2000]}, {Datasets: []string{d}}} {
+		ticket, err := s.Issue(t.Context(), f.owner, q)
+		checkFile(t, err)
+		f.assertDB(t, "SELECT count(*)=2000 FROM access_entries WHERE access_id=$1::text::uuid", ticket.ID)
+		checkFile(t, s.Revoke(t.Context(), f.owner, ticket.ID))
+	}
 }

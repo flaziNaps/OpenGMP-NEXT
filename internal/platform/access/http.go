@@ -117,9 +117,7 @@ func (s Service) Listen(parent context.Context, logger *slog.Logger) (func(), er
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
-			if e := s.Sweep(ctx); e != nil && ctx.Err() == nil {
-				logger.Error("授权过期扫描失败")
-			}
+			_ = s.sweep(ctx, logger)
 			select {
 			case <-ctx.Done():
 				return

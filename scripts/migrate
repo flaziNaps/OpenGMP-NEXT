@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+cd "$(dirname "$0")/../migrations"
+case ${1-} in
+  fresh|6|7) ;;
+  *) echo "用法：scripts/migrate fresh|6|7 [--sql]。通过 PG* 指定离线目标，fresh 仅限空 schema，6 和 7 为已核实的源版本。--sql 只输出 SQL。" >&2; exit 2 ;;
+esac
+[[ $# == 1 || ( $# == 2 && $2 == --sql ) ]] || exit 2
+
+# 先校验完整序列，避免执行到一半才发现缺号或重号。
+files=(*.up.sql)
+for i in "${!files[@]}"; do
+  printf -v version '%06d' "$((i+1))"
+  [[ ${files[i]} == "$version"_*.up.sql ]] || { echo "迁移编号异常，预期 $version" >&2; exit 1; }
+done
+(( ${#files[@]} >= 7 )) || exit 1
+
+plan() {
+  echo "SET opengmp.source_version = '$1';"
+  cat baseline/check.sql
+  case $1 in
+    fresh) cat "${files[@]:0:5}" baseline/delivery.sql ;;
+    6) cat "${files[6]}" ;;
+  esac
+  if (( ${#files[@]} > 7 )); then cat "${files[@]:7}"; fi
+}
+if [[ ${2-} == --sql ]]; then
+  plan "$1"
+else
+  : "${PGDATABASE:?请明确指定 PGDATABASE}"
+  plan "$1" | psql -X -v ON_ERROR_STOP=1
+fi

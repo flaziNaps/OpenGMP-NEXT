@@ -21,6 +21,7 @@ const CallbackPath = "/api/v1/auth/callback"
 
 // Config 汇总服务监听地址、外部连接、门户登录和会话设置。
 type Config struct {
+	TicketMaxBytes                              int64
 	Data                                        Data
 	Model                                       Model
 	Env, HTTPAddr                               string
@@ -30,6 +31,11 @@ type Config struct {
 	CookieSecure, PKCE, UserInfo                bool
 	StateTTL, SessionTTL                        time.Duration
 	LoginLimit                                  int64
+}
+
+// LoadTicketMaxBytes 读取单票逻辑副本总字节上限，仅在未设置时使用默认值。
+func LoadTicketMaxBytes() (int64, error) {
+	return positive("ACCESS_TICKET_MAX_BYTES", "5000000000")
 }
 
 // Load 从环境变量读取设置，未提供的项目使用默认值。无法识别的设置会阻止启动。
@@ -76,6 +82,10 @@ func Load() (Config, error) {
 		*setting.dest = value
 	}
 	var err error
+	c.TicketMaxBytes, err = LoadTicketMaxBytes()
+	if err != nil {
+		return c, err
+	}
 	c.Model, err = LoadModel()
 	if err != nil {
 		return c, err
