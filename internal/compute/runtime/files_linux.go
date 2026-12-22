@@ -68,24 +68,16 @@ func (d *docker) admitted(key string) (Resources, error) {
 	return a.Limits, nil
 }
 
-func (d *docker) stage(ctx context.Context, dir string, s Spec, r Resources, left usage) error {
+func (d *docker) stageLimits(key string, s Spec, r Resources, left usage) ([]byte, error) {
 	// 在读取来源之前保存整批预留，准备失败且无法发布清理记录时仍能重算。
-	b, err := json.Marshal(admission{
+	return json.Marshal(admission{
 		StageBytes: left.bytes, StageFiles: left.files,
-		Image: s.Image, Engine: d.engine, Owner: d.owner, Key: filepath.Base(dir), Limits: r,
+		Image: s.Image, Engine: d.engine, Owner: d.owner, Key: key, Limits: r,
 		Work: d.cfg.WorkBytes, Temp: d.cfg.TempBytes, Output: d.cfg.OutputBytes, Log: d.cfg.LogBytes,
 	})
-	if err != nil {
-		return err
-	}
-	// 重算只读取完整的预留记录。进程在写入中退出时，按实际副本计量。
-	tmp := filepath.Join(dir, "limits.next")
-	if err := os.WriteFile(tmp, b, 0600); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, filepath.Join(dir, "limits")); err != nil {
-		return err
-	}
+}
+
+func (d *docker) stage(ctx context.Context, dir string, s Spec, left usage) error {
 	for _, group := range []string{"inputs", "outputs"} {
 		path := filepath.Join(dir, group)
 		if err := os.Mkdir(path, 0755); err != nil {

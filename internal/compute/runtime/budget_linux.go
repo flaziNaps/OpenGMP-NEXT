@@ -66,6 +66,9 @@ func (d *docker) recount() error {
 	if err := d.root.Sync(); err != nil {
 		return err
 	}
+	if err := d.recoverPreparation(); err != nil {
+		return err
+	}
 	dirs, err := os.ReadDir(d.cfg.Root)
 	if err != nil {
 		return err
@@ -216,31 +219,37 @@ func (d *docker) prepare(ctx context.Context, key string, s Spec, r Resources, u
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if d.pending != "" {
+		if err := d.recoverPreparation(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	// 当前进程没有未决预留时，外来的同名对象不能进入回滚路径。
+	if _, err := os.Lstat(d.path("", prepareSlot)); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(ErrUnsafe, err)
+	}
+	limits, err := d.stageLimits(key, s, r, u)
+	if err != nil {
+		return err
+	}
 	if err := d.space(u); err != nil {
 		return err
 	}
 	b.mu.Lock()
-	err := b.charge(key, u, d.cfg.Stage.TotalBytes, d.cfg.Stage.TotalFiles)
+	err = b.charge(key, u, d.cfg.Stage.TotalBytes, d.cfg.Stage.TotalFiles)
 	b.mu.Unlock()
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(d.cfg.Root, key)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		b.mu.Lock()
-		b.release(key)
-		b.mu.Unlock()
-		return err
+	if err := d.publishPreparation(key, u, limits); err != nil {
+		d.pending = key
+		return errors.Join(err, d.recoverPreparation())
 	}
-	target, err := d.directoryID(key)
-	if err != nil {
-		return err
-	}
-	b.lookup(key).target = target
-	if err := os.WriteFile(d.path(key, "preparing"), []byte(d.owner), 0600); err != nil {
-		return errors.Join(err, d.discard(key))
-	}
-	if err := d.stage(ctx, dir, s, r, u); err != nil {
+	if err := d.stage(ctx, dir, s, u); err != nil {
 		return errors.Join(err, d.discard(key))
 	}
 	return nil

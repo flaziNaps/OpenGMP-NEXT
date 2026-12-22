@@ -28,6 +28,7 @@ type docker struct {
 	closed            bool
 	locks             sync.Map
 	staging, starting chan struct{}
+	pending           string // 仅在持有 staging 时读写，指向尚未结算的预留。
 }
 
 // New 验证本机引擎能力并独占专用目录，不修改已运行的容器。
