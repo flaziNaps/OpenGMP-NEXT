@@ -4,7 +4,7 @@
 
 ## 当前基线与既有独立复验记录
 
-负责人确认前三批结束。最新受验提交 `1b1a84888ca8f4cc98c21af8e92116e07716e29b`，tree `17b8925a233ef52f086290abbf426007b745f7bd`。下表依据负责人第四批提供的既有独立复验记录。第四批只做文档静态核对，结论不随提交自动转移，也不表示已经上线。
+负责人确认前三批结束。最近一次全仓独立复验提交 `1b1a84888ca8f4cc98c21af8e92116e07716e29b`，tree `17b8925a233ef52f086290abbf426007b745f7bd`。下表依据负责人第四批提供的既有独立复验记录。第四批只做文档静态核对，结论不随提交自动转移，也不表示已经上线。
 
 | 受验范围 | 结果和限制 |
 | --- | --- |
@@ -50,7 +50,7 @@
 | Platform Data Access | 已实现 | [冻结清单与授权](#data-access)、[监听隔离](../../test/integration/platform/access_server_test.go)、[历史清理](../../test/integration/platform/access_sweep_test.go) |
 | Platform 通用资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
 | Task | 仅有工程骨架 | [入口](../../cmd/task/main.go) 为空，编排见 Q06 |
-| Conductor PoC-01 | 已完成独立环境开发自测，启动去重与长任务存在限制 | [复跑入口](../../poc/conductor/README.md)、[第二轮自测](../../poc/conductor/ROUND2.md)，不改变正式服务状态和 Q06 |
+| Conductor PoC-01 | `8e42373` 独立验收有限制通过（PASS WITH LIMITATIONS） | 据负责人提供的独立验收摘要，动态编排、传参和步骤恢复通过，正常持卷重启后 95 个工作流逐 ID 比对无差异。默认集成测试跳过 98 项。另见[开发自测](../../poc/conductor/ROUND2.md)、[复跑手册](../../poc/conductor/README.md)及[限制与待决事项](OPEN-QUESTIONS.md#工作流与执行q06) |
 | Compute | 部分实现 | [入口](../../cmd/compute/main.go) 为空，已有内部[交付](#data-access)与[运行时](#compute-runtime)，无常驻巡检或任务提交 API |
 
 ## 按产品编号查
