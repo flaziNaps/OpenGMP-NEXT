@@ -1,0 +1,83 @@
+Redis server v=8.2.5 sha=00000000:1 malloc=jemalloc-5.3.0 bits=64 build=78cbc39bbe033003
+Version: 8.19.11, Build: docker/c5253e1bcb0268a5dafed9dee18e16fd3144d7d6/2026-01-28T22:06:09.337243873Z, JVM: 25.0.1
+linux/amd64 sha256:16aad0c40d279838ace4bf50520bb7cef8deebec2ae38f11020cc756bef953e8 ["docker.elastic.co/elasticsearch/elasticsearch@sha256:16aad0c40d279838ace4bf50520bb7cef8deebec2ae38f11020cc756bef953e8"]
+linux/amd64 sha256:510f41a055ce2b9fc08667e08f1fb91f12b1770a307206a88c149c2efb077a8e ["redis@sha256:510f41a055ce2b9fc08667e08f1fb91f12b1770a307206a88c149c2efb077a8e"]
+LISTEN 0      4096            127.0.0.1:19200 0.0.0.0:*
+LISTEN 0      4096            127.0.0.1:16379 0.0.0.0:*
+LISTEN 0      100    [::ffff:127.0.0.1]:18080       *:*
+/opengmp-poc01-es-1 opengmp-poc01_es /usr/share/elasticsearch/data  /run/es-pass 
+/opengmp-poc01-redis-1 opengmp-poc01_redis /data  /run/redis.conf 
+JAR 3413581
+NAME                    IMAGE                                                   COMMAND                  SERVICE   CREATED         STATUS                        PORTS
+opengmp-poc01-es-1      docker.elastic.co/elasticsearch/elasticsearch:8.19.11   "/bin/tini -- /usr/l…"   es        8 minutes ago   Up About a minute (healthy)   9300/tcp, 127.0.0.1:19200->9200/tcp
+opengmp-poc01-redis-1   redis:8.2.5                                             "docker-entrypoint.s…"   redis     8 minutes ago   Up 5 minutes (healthy)        127.0.0.1:16379->6379/tcp
+appendonly
+yes
+appendfsync
+everysec
+maxmemory-policy
+noeviction
+maxmemory
+268435456
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1.2kb   1.2kb   1.2kb
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1.2kb   1.2kb   1.2kb
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 85 32 456.8kb 456.8kb 456.8kb
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1 57 52 438.9kb 438.9kb 438.9kb
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1.2kb   1.2kb   1.2kb
+PASS go build ./...
+PASS go vet ./...
+PASS go vet -tags poc01 ./test/integration/conductor
+PASS scripts/test unit
+PASS go test ./...
+PASS go test -race ./...
+PASS go test -count=1 -v ./test/integration/...
+load 2026-12-23T09:01:57,576602169+00:00
+load code=0 2026-12-23T09:02:21,560939683+00:00
+jar 2026-12-23T09:02:21,561944019+00:00
+jar code=0 2026-12-23T09:02:45,880135601+00:00
+redis 2026-12-23T09:02:45,884136881+00:00
+redis code=0 2026-12-23T09:02:52,841680647+00:00
+retry 2026-12-23T09:02:52,845760163+00:00
+retry code=0 2026-12-23T09:03:02,278441280+00:00
+es 2026-12-23T09:03:02,282052778+00:00
+es code=0 2026-12-23T09:03:25,994714123+00:00
+timing 2026-12-23T09:03:25,998544801+00:00
+timing code=0 2026-12-23T09:04:44,994005909+00:00
+crash 2026-12-23T09:04:44,997869526+00:00
+crash code=0 2026-12-23T09:05:00,230132267+00:00
+cancel 2026-12-23T09:05:00,234196022+00:00
+cancel code=0 2026-12-23T09:06:06,059673302+00:00
+report 2026-12-23T09:06:06,063616525+00:00
+report code=0 2026-12-23T09:06:27,674643734+00:00
+keys 2026-12-23T09:06:27,678323251+00:00
+keys code=0 2026-12-23T09:06:29,975148704+00:00
+round2/jar:开始恢复 2026-12-23T09:02:23,699179301+00:00
+round2/jar:恢复完成 2026-12-23T09:02:45,093344171+00:00
+round2/redis:开始恢复 2026-12-23T09:02:48,285697160+00:00
+round2/redis:恢复完成 2026-12-23T09:02:51,486313209+00:00
+2026-12-23T09:00:50,904 [main] INFO  com.netflix.conductor.redislock.config.RedisLockConfiguration - Setting up Redis Single Server for RedisLockConfiguration
+2026-12-23T09:00:53,789 [main] INFO  com.netflix.conductor.Conductor - Started Conductor in 18.547 seconds (process running for 19.258)
+2026-12-23T09:01:47,057 [main] INFO  com.netflix.conductor.redislock.config.RedisLockConfiguration - Setting up Redis Single Server for RedisLockConfiguration
+2026-12-23T09:01:49,832 [main] INFO  com.netflix.conductor.Conductor - Started Conductor in 17.156 seconds (process running for 17.79)
+2026-12-23T09:02:39,926 [main] INFO  com.netflix.conductor.redislock.config.RedisLockConfiguration - Setting up Redis Single Server for RedisLockConfiguration
+2026-12-23T09:02:42,557 [main] INFO  com.netflix.conductor.Conductor - Started Conductor in 16.923 seconds (process running for 17.555)
+2026-12-23T09:03:07,031 [http-nio-127.0.0.1-18080-exec-10] ERROR com.netflix.conductor.rest.controllers.ApplicationExceptionMapper - Error TransientException url: '/api/workflow/search'
+2026-12-23T09:03:07,099 [http-nio-127.0.0.1-18080-exec-4] ERROR org.conductoross.conductor.es8.dao.index.ElasticSearchRestDAOV8 - Failed to index workflow: 37c5e080-07f9-4395-bbb7-7ecc5807506e
+2026-12-23T09:03:07,110 [http-nio-127.0.0.1-18080-exec-4] ERROR com.netflix.conductor.rest.controllers.ApplicationExceptionMapper - Error TransientException url: '/api/workflow'
+2026-12-23T09:04:34,007 [http-nio-127.0.0.1-18080-exec-4] INFO  com.netflix.conductor.core.execution.WorkflowExecutorOps - Task: 5d1e1685-7c6c-4648-9037-ca7e6806657f has already finished execution with status: TIMED_OUT within workflow: 9347fd13-c6fd-4c61-b181-c69c68a90936. Removed task from queue: p01_slow
+2026-12-23T09:06:05,981 [http-nio-127.0.0.1-18080-exec-11] INFO  com.netflix.conductor.core.execution.WorkflowExecutorOps - Task: fcbb8939-98aa-467c-8c6f-7923dcadbb38 has already finished execution with status: CANCELED within workflow: 7b346da6-179f-44b8-8f81-b22fad2f1866. Removed task from queue: p01_mul
+2026-12-23T09:06:27,541 [http-nio-127.0.0.1-18080-exec-5] INFO  com.netflix.conductor.core.execution.WorkflowExecutorOps - Task: 51d8938a-ddc0-427b-8495-0899a4bff0ee has already finished execution with status: COMPLETED within workflow: b387175a-d51d-469d-a427-2bcd5d49e746. Removed task from queue: p01_add
+2026-12-23T09:06:38,317 [http-nio-127.0.0.1-18080-exec-2] ERROR org.conductoross.conductor.es8.dao.index.ElasticSearchRestDAOV8 - Failed to index task: fba0512e-261e-4223-a3c9-55b70be31c4b
+2026-12-23T09:06:38,319 [http-nio-127.0.0.1-18080-exec-2] WARN  com.netflix.conductor.service.ExecutionService - DB operation failed for task: fba0512e-261e-4223-a3c9-55b70be31c4b, postponing task in queue
+2026-12-23T09:06:38,337 [http-nio-127.0.0.1-18080-exec-6] ERROR com.netflix.conductor.rest.controllers.ApplicationExceptionMapper - Error TransientException url: '/api/workflow/search'
+2026-12-23T09:06:38,359 [http-nio-127.0.0.1-18080-exec-3] ERROR org.conductoross.conductor.es8.dao.index.ElasticSearchRestDAOV8 - Failed to index workflow: 93c4e96a-fa79-4155-af70-7b2b10e14d2f
+2026-12-23T09:06:38,361 [http-nio-127.0.0.1-18080-exec-3] ERROR com.netflix.conductor.rest.controllers.ApplicationExceptionMapper - Error TransientException url: '/api/workflow'
+2026-12-23T09:07:52,077677238+00:00
+2026-12-23T09:07:56,141664279+00:00
+2026-12-23T09:08:32,494678308+00:00
+2026-12-23T09:08:34,858087524+00:00
+NAME                    IMAGE                                                   COMMAND                  SERVICE   CREATED         STATUS                                PORTS
+opengmp-poc01-es-1      docker.elastic.co/elasticsearch/elasticsearch:8.19.11   "/bin/tini -- /usr/l…"   es        8 minutes ago   Exited (143) Less than a second ago   
+opengmp-poc01-redis-1   redis:8.2.5                                             "docker-entrypoint.s…"   redis     8 minutes ago   Exited (0) 2 seconds ago              
+2a736e3dd7668cbf77bd869b9f077edcdc2b85be6b28feecb9c4459ee0590e79  .local/round2/before.jsonl
+2a736e3dd7668cbf77bd869b9f077edcdc2b85be6b28feecb9c4459ee0590e79  .local/round2/after.jsonl

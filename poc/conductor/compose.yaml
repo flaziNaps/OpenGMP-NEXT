@@ -1,0 +1,51 @@
+name: opengmp-poc01
+x-log: &log
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "3"
+services:
+  redis:
+    image: redis:8.2.5
+    pull_policy: missing
+    command: ["redis-server", "/run/redis.conf"]
+    logging: *log
+    mem_limit: 768m
+    ports: ["127.0.0.1:${REDIS_PORT}:6379"]
+    volumes:
+      - redis:/data
+      - ./.local/redis.conf:/run/redis.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass/{print $$2}' /run/redis.conf) redis-cli ping | grep -qx PONG"]
+      timeout: 4s
+      interval: 5s
+      retries: 20
+  es:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.11
+    pull_policy: missing
+    logging: *log
+    mem_limit: 2304m
+    environment:
+      discovery.type: single-node
+      cluster.name: opengmp-poc01
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.enrollment.enabled: "false"
+      ELASTIC_PASSWORD_FILE: /run/es-pass
+      ES_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ports: ["127.0.0.1:${ES_PORT}:9200"]
+    volumes:
+      - es:/usr/share/elasticsearch/data
+      - ./.local/es-pass:/run/es-pass:ro
+    healthcheck:
+      test: ["CMD-SHELL", "echo \"user = elastic:$$(cat /run/es-pass)\" | curl -K - -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' | grep -q '\"timed_out\":false'"]
+      timeout: 6s
+      interval: 8s
+      retries: 20
+volumes:
+  redis:
+    labels:
+      p01.owner: "${PWD}"
+  es:
+    labels:
+      p01.owner: "${PWD}"

@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+set -a
+source .env
+set +a
+unset KEY X ADD MUL
+export BATCH="v${1:-core}-$(date -u +%Y%m%dT%H%M%S)-$$"
+[[ $BATCH =~ ^[a-zA-Z0-9_-]+$ ]]
+r=$PWD/.local/$BATCH
+mkdir "$r"
+echo "$r"
+exec > >(tee "$r/trace") 2>&1
+workers=()
+restore=
+drain() {
+  local pid
+  for pid in "${workers[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  for pid in "${workers[@]}"; do wait "$pid" || echo "Worker $pid 非正常退出"; done
+  workers=()
+}
+finish() {
+  if [[ $restore == es ]]; then ./lab deps start es || echo "需手工恢复 ES"; fi
+  if [[ $restore == jar ]]; then ./lab jar-start || echo "需手工恢复 JAR"; fi
+  drain
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+worker() {
+  ./lab worker -id "$@" >>"$r/worker.log" 2>&1 &
+  workers+=("$!")
+}
+wait_for() {
+  local id=$1 filter=$2 until=$((SECONDS+150))
+  while ((SECONDS<until)); do
+    if ./lab get "$id" >"$r/$id.tmp"; then
+      jq -c '{at:now,workflowId,status,output,tasks:[.tasks[]|{taskId,referenceTaskName,status,retryCount,retriedTaskId,pollCount,workerId,scheduledTime,startTime,endTime,inputData,outputData}]}' "$r/$id.tmp" >>"$r/$id.jsonl"
+      if jq -e "$filter" "$r/$id.tmp" >/dev/null; then tail -1 "$r/$id.jsonl"; return 0; fi
+    fi
+    sleep 1
+  done
+  echo "$id 等待条件超时 $filter"; return 1
+}
+complete() { wait_for "$1" ".status==\"COMPLETED\" and .output.value==$2"; }
+terminal() { wait_for "$1" '.status | IN("COMPLETED","FAILED","TERMINATED","TIMED_OUT")'; }
+entered() {
+  for _ in {1..60}; do
+    if [[ -f $r/events.jsonl ]] && jq -se --arg id "$1" 'any(.[];.workflowId==$id and .event=="enter" and .taskReferenceName==$ref)' --arg ref "${2:-s1}" "$r/events.jsonl" >/dev/null; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+indexed() {
+  for _ in {1..45}; do
+    if ./lab search "$1" >"$r/$1.search" && jq -e --arg id "$1" 'any(.results[];.workflowId==$id)' "$r/$1.search" >/dev/null &&
+       ./lab index "$1" >"$r/$1.index" && jq -e --arg id "$1" --arg status "${2:-}" \
+         'any(.hits.hits[];._id==$id and ($status=="" or ._source.status==$status))' "$r/$1.index" >/dev/null; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+first_once() {
+  jq -se --arg id "$1" '[.[]|select(.workflowId==$id and .taskReferenceName=="s1" and .event=="enter")]|length==1' "$r/events.jsonl"
+}
+sample() {
+  # CPU 累计时钟差除以采样间隔，避免 ps 整秒舍入掩盖短任务开销。
+  local java_pid born pid
+  read -r java_pid born < .local/java.pid
+  echo "ticks $(date +%s%N) $(getconf CLK_TCK)"
+  for pid in "$java_pid" "${workers[@]}"; do
+    awk '{print "cpu",$1,$2,$14+$15}' "/proc/$pid/stat"
+  done
+  ps -p "$(IFS=,; echo "${workers[*]}")" -o pid,etimes,time,rss,pcpu
+  ./lab sample
+}
+./lab health
+echo "开始 $(date -u -Ins)"
+PS4='+$SECONDS s '
+# 只在控制脚本跟踪耗时，不跟踪加载秘密的 lab 子进程。
+set -x
+case ${1:-core} in
+ core)
+  worker one; worker two
+  go test -tags poc01 -count=1 -v ../../test/integration/conductor | tee "$r/sdk.log"
+  grep -q '^--- PASS: TestInline ' "$r/sdk.log"
+  for flow in add A B; do
+    id=$(./lab submit "$flow")
+    case $flow in add) want=15;; A) want=30;; B) want=25;; esac
+    complete "$id" "$want"; indexed "$id"
+  done
+  ./lab keys >"$r/redis.keys"
+  grep -F "$id" "$r/redis.keys"
+  ;;
+ load)
+  worker one; worker two
+  sleep 2
+  sample >"$r/idle-start"
+  sample >"$r/idle"
+  ids=()
+  for _ in {1..12}; do ids+=("$(./lab submit add load)"); done
+  for _ in {1..3}; do sample >>"$r/load"; sleep 1; done
+  for id in "${ids[@]}"; do complete "$id" 15; done
+  sample >"$r/end"
+  ;;
+ jar|redis)
+  worker first -first
+  id=$(./lab submit A)
+  wait_for "$id" '.tasks[0].status=="COMPLETED" and .tasks[1].status=="SCHEDULED"'
+  drain
+  ./lab keys >"$r/queued.keys"
+  echo "开始恢复 $(date -u -Ins)"
+  if [[ $1 == jar ]]; then
+    restore=jar; ./lab jar-stop; ./lab jar-start; restore=
+  else ./lab deps restart redis; fi
+  wait_for "$id" '.tasks[0].outputData.value==15 and .tasks[1].status=="SCHEDULED"'
+  worker next; complete "$id" 30; echo "恢复完成 $(date -u -Ins)"; first_once "$id"; indexed "$id"
+  ;;
+ retry)
+  worker initial
+  id=$(./lab submit A once); complete "$id" 30; first_once "$id"
+  jq -e '[.tasks[]|select(.referenceTaskName=="s2")]|map(.status)==["FAILED","COMPLETED"]' "$r/$id.tmp"
+  id=$(./lab submit A fail); wait_for "$id" '.status=="FAILED"'
+  jq -e '[.tasks[]|select(.referenceTaskName=="s2" and .status=="FAILED")]|length==2' "$r/$id.tmp"
+  drain; worker recovered -recover
+  ./lab retry "$id"; complete "$id" 30; first_once "$id"
+  ;;
+ es)
+  worker one
+  id=$(./lab submit add); complete "$id" 15; indexed "$id"
+  # 即使停索引后新流程无法提交，也必须观察已排队流程的推进。
+  drain
+  worker first -first
+  queued=$(./lab submit A)
+  wait_for "$queued" '.tasks[0].status=="COMPLETED" and .tasks[1].status=="SCHEDULED"'
+  drain
+  restore=es; ./lab deps stop es
+  worker during
+  ./lab get "$id" >"$r/during-id" || echo "按 ID 读取失败"
+  ./lab search "$id" >"$r/during-search" || echo "搜索失败"
+  other=$(./lab submit A) || echo "提交失败或结果未知"
+  for n in {1..10}; do
+    ./lab get "$queued" >"$r/during-$n" || echo "排队流程查询失败"
+    if [[ -n $other ]]; then ./lab get "$other" >"$r/new-$n" || echo "新流程查询失败"; fi
+    sleep 1
+  done
+  ./lab deps start es
+  for _ in {1..60}; do
+    if ./lab health >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  ./lab health
+  restore=
+  indexed "$id"
+  if [[ -n $other ]]; then terminal "$other"; indexed "$other"; fi
+  ./lab correlated >"$r/correlated"
+  terminal "$queued"
+  first_once "$queued"
+  indexed "$queued" "$(jq -r .status "$r/$queued.tmp")"
+  ;;
+ timing)
+  worker one; worker two
+  id=$(./lab submit slow load); complete "$id" 15
+  id=$(./lab submit slow long); entered "$id"; terminal "$id"
+  drain; ./lab get "$id"
+  worker callback
+  id=$(./lab submit add callback); terminal "$id"
+  jq -se 'any(.[];.event=="exit" and .result.callbackAfterSeconds==8)' "$r/events.jsonl"
+  ;;
+ crash)
+  for flow in zero slow; do
+    worker victim
+    id=$(./lab submit "$flow" long); entered "$id"
+    kill -KILL "${workers[0]}"; wait "${workers[0]}" || true; workers=()
+    worker replacement; terminal "$id"; drain
+  done
+  ;;
+ cancel)
+  worker one; id=$(./lab submit A long); entered "$id" s2
+  ./lab terminate "$id"; terminal "$id"; drain; ./lab get "$id"
+  ;;
+ report)
+  worker one
+  for mode in before after; do
+    id=$(./lab submit add "$mode"); terminal "$id"
+  done
+  drain
+  jq -se 'any(.[];.drop=="before") and any(.[];.drop=="after" and .http>=200 and .http<300)' "$r/events.jsonl"
+  for file in "$r"/*.jsonl; do
+    [[ $file == */events.jsonl ]] || ./lab get "$(basename "$file" .jsonl)"
+  done
+  ;;
+ keys)
+  worker one; worker two
+  for _ in {1..3}; do KEY=$BATCH-s ./lab submit add || echo "串行请求失败"; done
+  jobs=()
+  for _ in {1..5}; do KEY=$BATCH-c ./lab submit add & jobs+=("$!"); done
+  for job in "${jobs[@]}"; do wait "$job" || echo "并发请求失败"; done
+  KEY=$BATCH-other ./lab submit add
+  ./lab submit add; ./lab submit add
+  for f in "$r"/*.http; do
+    if grep -q '^2' "$f"; then tr -d '"' <"${f%.http}.body"; echo; fi
+  done | sort -u >"$r/ids"
+  while read -r id; do terminal "$id"; done <"$r/ids"
+  # 保留首次查询，再给索引刷新留出有界窗口，逐一比对启动返回的 ID。
+  ./lab correlated >"$r/correlated"
+  for _ in {1..45}; do
+    ./lab correlated >"$r/correlated-later"
+    jq -r '.[].workflowId' "$r/correlated-later" | sort -u >"$r/related-ids"
+    if cmp -s "$r/ids" "$r/related-ids"; then break; fi
+    sleep 1
+  done
+  diff "$r/ids" "$r/related-ids"
+  for f in "$r"/*.http; do
+    jq -r '[.correlationId,.idempotencyKey,.idempotencyStrategy]|@tsv' "${f%.http}.json"
+    cat "$f" "${f%.http}.body"; echo
+  done >"$r/requests"
+  ;;
+ *) exit 2 ;;
+esac
+drain
+set +x
+jq -s 'reduce .[] as $e ({active:0,peak:0}; .active += (if $e.event=="enter" then 1 elif $e.event=="exit" then -1 else 0 end) | .peak=([.peak,.active]|max))' "$r/events.jsonl" | tee "$r/concurrency"
+jq -s 'map(select(.event=="enter"))|group_by(.workflowId,.taskReferenceName)|map({id:.[0].workflowId,ref:.[0].taskReferenceName,count:length,workers:map(.worker),queueMs:map(.start-.scheduled)})' "$r/events.jsonl" | tee "$r/counts"
+echo "结束 $(date -u -Ins)"

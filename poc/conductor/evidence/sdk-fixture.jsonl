@@ -1,0 +1,11 @@
+{"active":1,"at":"2026-12-23T08:29:10.371324389Z","event":"enter","input":{"mode":"normal","n":5,"x":10},"poll":0,"retriedTaskId":"","retry":0,"scheduled":0,"start":0,"taskId":"t","taskReferenceName":"","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.371423395Z","event":"exit","result":{"workflowInstanceId":"w","taskId":"t","workerId":"local","status":"COMPLETED","outputData":{"value":15}},"taskId":"t","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.37204623Z","event":"report","http":200,"status":"COMPLETED","taskId":"t","worker":"local","workflowId":"w"}
+{"active":1,"at":"2026-12-23T08:29:10.371261821Z","event":"enter","input":{"mode":"before","n":5,"x":10},"poll":0,"retriedTaskId":"","retry":0,"scheduled":0,"start":0,"taskId":"t","taskReferenceName":"","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.371363167Z","event":"exit","result":{"workflowInstanceId":"w","taskId":"t","workerId":"local","status":"COMPLETED","outputData":{"value":15}},"taskId":"t","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.371748716Z","drop":"before","event":"report","status":"COMPLETED","taskId":"t","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:20.376489975Z","event":"report","http":200,"status":"COMPLETED","taskId":"t","worker":"local","workflowId":"w"}
+{"active":1,"at":"2026-12-23T08:29:10.371312804Z","event":"enter","input":{"mode":"after","n":5,"x":10},"poll":0,"retriedTaskId":"","retry":0,"scheduled":0,"start":0,"taskId":"t","taskReferenceName":"","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.371412031Z","event":"exit","result":{"workflowInstanceId":"w","taskId":"t","workerId":"local","status":"COMPLETED","outputData":{"value":15}},"taskId":"t","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:10.372153049Z","drop":"after","event":"report","http":200,"status":"COMPLETED","taskId":"t","worker":"local","workflowId":"w"}
+{"active":0,"at":"2026-12-23T08:29:20.377375679Z","event":"report","http":200,"status":"COMPLETED","taskId":"t","worker":"local","workflowId":"w"}

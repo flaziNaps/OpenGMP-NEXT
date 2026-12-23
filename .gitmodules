@@ -1,0 +1,3 @@
+[submodule "engine/conductor"]
+	path = engine/conductor
+	url = https://github.com/conductor-oss/conductor.git

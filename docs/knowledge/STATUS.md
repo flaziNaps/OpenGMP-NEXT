@@ -50,6 +50,7 @@
 | Platform Data Access | 已实现 | [冻结清单与授权](#data-access)、[监听隔离](../../test/integration/platform/access_server_test.go)、[历史清理](../../test/integration/platform/access_sweep_test.go) |
 | Platform 通用资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
 | Task | 仅有工程骨架 | [入口](../../cmd/task/main.go) 为空，编排见 Q06 |
+| Conductor PoC-01 | 已完成独立环境开发自测，启动去重与长任务存在限制 | [复跑入口](../../poc/conductor/README.md)、[第二轮自测](../../poc/conductor/ROUND2.md)，不改变正式服务状态和 Q06 |
 | Compute | 部分实现 | [入口](../../cmd/compute/main.go) 为空，已有内部[交付](#data-access)与[运行时](#compute-runtime)，无常驻巡检或任务提交 API |
 
 ## 按产品编号查

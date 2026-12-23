@@ -87,6 +87,8 @@ Studio 和本地独立建模属于未来方向。OpenGMP Engine 仅保留为未�
 
 ### 工作流与执行（Q06）
 
+[PoC-01 第二轮自测](../../poc/conductor/ROUND2.md) 已验证候选引擎基础设施，普通启动接口同键重复执行、长任务重投和取消传播仍需评审。后续按真实 DEM 与 Runner、Python 分级与 Mock 门户、整链路可靠性的顺序分阶段评审。独立 Worker 和内联定义仅供实验，正式选型仍待确认。
+
 **05-A 补充**　关闭 Runtime 是否自建分发协议的子项，后续复用工作流能力。Task 分发、调度、Worker 接入与补偿策略仍待设计。
 
 Harness 和 GEE 混合建模保持各自独立的业务流程，不强制 Harness 建成 DAG，也不要求共用引擎。Conductor OSS 仍是候选，选型和集成待后续评审。工作流引擎负责流程编排，科学计算与计算资源管理归 Compute Service，文件存储留在存储层。

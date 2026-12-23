@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+d=$PWD/.local
+mkdir -p "$d"
+export JAVA_HOME=${JAVA_HOME:-$d/jdk} GRADLE_USER_HOME=$d/gradle
+cd ../../engine/conductor
+sha=334a3e572848a5ff2ec8c14bb379030b902544cc
+[[ $(git rev-parse HEAD) == "$sha" && $(git rev-parse 'v3.34.12^{commit}') == "$sha" && -z $(git status --porcelain) ]]
+{
+  "$JAVA_HOME/bin/java" -version
+  ./gradlew --version
+  ./gradlew :conductor-server:bootJar -PindexingBackend=elasticsearch8 -Pversion=3.34.12 --no-daemon --max-workers=6
+  cp server/build/libs/conductor-server-3.34.12-boot.jar "$d/server.jar"
+  sha256sum "$d/server.jar"
+} 2>&1 | tee "$d/build.log"

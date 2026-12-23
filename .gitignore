@@ -17,3 +17,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+
+/poc/conductor/.local/
+/poc/conductor/*.tar*
+/poc/conductor/*.jar

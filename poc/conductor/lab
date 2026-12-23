@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+d=$PWD/.local
+mkdir -p "$d"
+chmod 700 "$d"
+set -a
+source "${POC_ENV:-.env}"
+set +a
+for port in "$API_PORT" "$REDIS_PORT" "$ES_PORT"; do
+  [[ $port =~ ^[1-9][0-9]{3,4}$ && $port -gt 1023 && $port -lt 65536 ]]
+done
+[[ $API_PORT != "$REDIS_PORT" && $API_PORT != "$ES_PORT" && $ES_PORT != "$REDIS_PORT" ]]
+api=http://127.0.0.1:$API_PORT/api
+batch=${BATCH:-$(date -u +%Y%m%dT%H%M%S)-$$}
+[[ $batch =~ ^[a-zA-Z0-9_-]+$ ]]
+run=$d/$batch
+mkdir -p "$run"
+dc() { docker compose -p opengmp-poc01 --env-file "${POC_ENV:-.env}" -f compose.yaml "$@"; }
+check_owner() {
+  local ids id path volume
+  ids=$(docker ps -aq --filter label=com.docker.compose.project=opengmp-poc01)
+  for id in $ids; do
+    path=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id")
+    [[ $path == "$PWD" ]] || { echo "同名项目归属不符" >&2; return 1; }
+  done
+  for volume in redis es; do
+    if docker volume inspect "opengmp-poc01_$volume" >/dev/null 2>&1; then
+      path=$(docker volume inspect --format '{{index .Labels "p01.owner"}}' "opengmp-poc01_$volume")
+      [[ $path == "$PWD" ]] || { echo "卷归属不符" >&2; return 1; }
+    fi
+  done
+}
+request() { curl --noproxy '*' -fsS --max-time 12 "$@"; }
+es() {
+  printf 'user = "elastic:%s"\n' "$(cat "$d/es-pass")" | request -K - "http://127.0.0.1:$ES_PORT/$1"
+}
+redis() { dc exec -T redis sh -c 'export REDISCLI_AUTH=$(awk "/^requirepass/{print \$2}" /run/redis.conf); exec redis-cli "$@"' sh "$@"; }
+owned() {
+  [[ -s $d/java.pid ]] || return 1
+  read -r pid born < "$d/java.pid"
+  [[ $pid =~ ^[1-9][0-9]+$ && -r /proc/$pid/cmdline ]] &&
+    grep -zFxq -- "$d/server.jar" "/proc/$pid/cmdline" &&
+    [[ $(awk '{print $22}' "/proc/$pid/stat") == "$born" ]]
+}
+stop_java() {
+  if owned; then
+    kill -TERM "$pid"
+    for _ in {1..60}; do owned || return 0; sleep 1; done
+    echo "JAR 未退出" >&2; return 1
+  fi
+}
+start_java() {
+  if owned; then echo "JAR 已运行" >&2; return 1; fi
+  [[ -s $d/server.jar && -s $d/redis.conf && -s $d/es-pass ]]
+  if ss -H -ltn "sport = :$API_PORT" | grep -q .; then echo "API 端口占用" >&2; return 1; fi
+  local cfg=$PWD/server.properties java=${JAVA_HOME:-$d/jdk}/bin/java
+  (
+    cd "$d"
+    export P01_REDIS=$(awk '/^requirepass/{print $2}' redis.conf) P01_ES=$(cat es-pass)
+    exec nohup "$java" -Xms256m -Xmx1536m -Dlogging.config="file:$d/../log4j2.xml" -jar "$d/server.jar" --spring.config.additional-location="file:$cfg"
+  ) </dev/null >"$d/launcher.log" 2>&1 &
+  pid=$!
+  echo "$pid $(awk '{print $22}' /proc/$pid/stat)" > "$d/java.pid"
+  trap stop_java ERR
+  for _ in {1..120}; do
+    kill -0 "$pid"
+    if curl --noproxy '*' -fs --max-time 2 "$api/metadata/taskdefs" >/dev/null && owned; then
+      "$d/worker" -port "$API_PORT" -register | tee "$run/definitions"
+      redis --scan --pattern '*p01*' >"$run/keys"
+      test -s "$run/keys"
+      es '_cat/aliases/p01*' | tee "$run/aliases"
+      grep -q p01_workflow "$run/aliases"
+      grep -q 'Setting up Redis Single Server for RedisLockConfiguration' "$d/server.log"
+      trap - ERR
+      return
+    fi
+    sleep 1
+  done
+  echo "JAR 未就绪" >&2; stop_java; return 1
+}
+definition() {
+  jq -n --arg flow "$1" --arg mode "${2:-normal}" --arg batch "$batch" --arg key "${KEY:-}" \
+    --argjson x "${X:-10}" --argjson add "${ADD:-5}" --argjson mul "${MUL:-2}" -f workflow.jq
+}
+case ${1:-} in
+ up|stop|deps|health|status|logs|sample|keys|jar-start) check_owner ;;
+esac
+case ${1:-} in
+ init)
+  [[ ! -e $d/redis.conf && ! -e $d/es-pass ]] || exit 1
+  openssl rand -hex 24 >"$d/es-pass"
+  printf 'requirepass %s\n' "$(openssl rand -hex 24)" >"$d/redis.conf"
+  cat >>"$d/redis.conf" <<'CONF'
+dir /data
+appendonly yes
+appendfsync everysec
+auto-aof-rewrite-min-size 16mb
+maxmemory 256mb
+maxmemory-policy noeviction
+CONF
+  chmod 444 "$d/redis.conf"
+  chmod 400 "$d/es-pass"
+  ;;
+ up)
+  go build -o "$d/worker" .
+  [[ -s $d/redis.conf && -s $d/es-pass && -s $d/server.jar ]]
+  dc up -d --pull "${POC_PULL:-missing}" --wait --wait-timeout 180
+  dc config --images | while read -r img; do docker image inspect --format "{{.Os}}/{{.Architecture}} {{.Id}} {{json .RepoDigests}}" "$img"; done | tee "$run/images"
+  start_java
+  ;;
+ jar-stop) stop_java ;;
+ jar-start) start_java ;;
+ stop) stop_java; dc stop ;;
+ keys) redis --scan --pattern "*p01*" ;;
+ health)
+  # 批次之间限制专属索引增长。超额后保留现场，不自动清理数据。
+  es "_stats/store" | jq -e '._all.total.store.size_in_bytes < 1073741824' || { echo "ES 不可用或存储超过 1 GiB" >&2; exit 1; }
+  owned || { echo "本目录 JAR 未运行" >&2; exit 1; }; dc ps; es "_cluster/health" | jq -e '.status=="yellow" or .status=="green"'; redis ping | grep -qx PONG ;;
+ status) if owned; then echo "JAR $pid"; fi; dc ps; redis config get appendonly appendfsync maxmemory maxmemory-policy; es '_cat/indices/p01*' ;;
+ logs) dc logs --tail 50; tail -50 "$d/server.log" ;;
+ deps) case "$2:$3" in stop:es|start:es|restart:redis) dc "$2" "$3";; *) exit 2;; esac ;;
+ worker) shift; exec "$d/worker" -port "$API_PORT" -events "$run/events.jsonl" "$@" ;;
+ def) definition "$2" "${3:-normal}" ;;
+ submit)
+  file=$run/$(date +%s%N)-$$
+  definition "$2" "${3:-normal}" >"$file.json"
+  curl --noproxy '*' --max-time 15 -sS -H 'Content-Type: application/json' --data-binary "@$file.json" \
+    -w '%{http_code} %{time_total}\n' -o "$file.body" "$api/workflow" >"$file.http"
+  grep -q '^2' "$file.http" || { cat "$file.http" >&2; exit 1; }
+  tr -d '"' <"$file.body"; echo ;;
+ get|retry|terminate|search|index)
+  [[ $2 =~ ^[a-zA-Z0-9_-]+$ ]]
+  case $1 in
+   get) request "$api/workflow/$2?includeTasks=true" ;;
+   retry) request -X POST "$api/workflow/$2/retry" ;;
+   terminate) request -X DELETE "$api/workflow/$2?reason=poc01" ;;
+   search) request -G --data-urlencode "query=workflowId='$2'" "$api/workflow/search" ;;
+   index) es "p01_workflow/_search?q=_id:$2" ;;
+  esac ;;
+ correlated) request "$api/workflow/p01_math/correlated/$batch?includeClosed=true&includeTasks=true" ;;
+ sample)
+  date -u -Ins
+  if owned; then ps -p "$pid" -o pid,etimes,time,rss,pcpu; "${JAVA_HOME:-$d/jdk}/bin/jcmd" "$pid" GC.heap_info; fi
+  ids=$(dc ps -q); [[ -n $ids ]]; docker stats --no-stream $ids
+  redis info memory | grep used_memory:
+  redis info persistence | grep aof_current_size
+  es '_cat/indices/p01*?bytes=b'
+  du -sb "$d/server.log" "$run"
+  ;;
+ *) echo 'init up status logs stop jar-stop jar-start deps worker def submit get retry terminate search index correlated sample' >&2; exit 2 ;;
+esac

@@ -1,0 +1,34 @@
+openjdk version "25.0.5.1" 2026-11-17 LTS
+Gradle 9.8.2
+BUILD SUCCESSFUL in 4m 51s
+116 actionable tasks: 116 executed
+6026bff9e37b5acea274077585dd26001a7dc41b36b2a528d2856dbd7bead969  .local/server.jar
+BUILD SUCCESSFUL in 36s
+116 actionable tasks: 116 executed
+4a1ba3a6d9a1db57f402905e534a2ccbfb5b80a6eef379115e42fcafea95dfa8  ../../engine/conductor/server/build/libs/conductor-server-3.34.12-boot.jar
+build.artifact=conductor-server
+build.group=org.conductoross
+build.name=conductor-server
+build.time=2026-12-23T08\:23\:19.647710552Z
+build.version=3.34.12
+build.artifact=conductor-server
+build.group=org.conductoross
+build.name=conductor-server
+build.time=2026-12-23T08\:27\:17.129550116Z
+build.version=3.34.12
+permission denied while trying to connect to the docker API at unix:///var/run/docker.sock
+2026-12-23T08:31:01,976 [main] INFO  org.springframework.boot.tomcat.TomcatWebServer - Tomcat initialized with port 18080 (http)
+2026-12-23T08:31:02,336 [main] INFO  com.netflix.conductor.redis.config.RedisStandaloneConfiguration - unified jedis connecting to Redis Standalone with AUTH
+redis.clients.jedis.exceptions.JedisConnectionException: Failed to connect to 127.0.0.1:16379.
+2026-12-23T08:31:02,828 [main] INFO  org.conductoross.conductor.es8.config.ElasticSearchV8Configuration - Configure ElasticSearch with BASIC authentication. User:elastic
+2026-12-23T08:31:05,058 [main] ERROR org.springframework.boot.SpringApplication - Application run failed
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+--- FAIL: TestInline (0.01s)
+FAIL
+FAIL	github.com/flaziNaps/OpenGMP-NEXT/test/integration/conductor	0.014s
+FAIL
+    --- PASS: TestSDK/normal (0.01s)
+    --- PASS: TestSDK/before (10.01s)
+    --- PASS: TestSDK/after (10.01s)
+ok  	github.com/flaziNaps/OpenGMP-NEXT/test/unit/conductor	11.033s
+    conductor_test.go:48: Post "http://127.0.0.1:18080/api/workflow": dial tcp 127.0.0.1:18080: connect: connection refused

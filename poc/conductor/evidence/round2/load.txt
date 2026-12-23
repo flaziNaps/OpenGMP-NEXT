@@ -1,0 +1,150 @@
+ticks 1798016520065602415 100
+cpu 3409084 (java) 6220
+cpu 3410236 (worker) 2
+cpu 3410237 (worker) 2
+    PID ELAPSED     TIME   RSS %CPU
+3410236       2 00:00:00 15912  0.9
+3410237       2 00:00:00 15844  0.9
+2026-12-23T09:02:00,297853796+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      28 00:01:02 631456 220
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 153131K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 84 young (86016K), 20 survivors (20480K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O         BLOCK I/O       PIDS
+b64d1a422145   opengmp-poc01-es-1      1.19%     1.667GiB / 2.25GiB   74.09%    360kB / 256kB   49.2kB / 14MB   224
+8e495d8b0e2a   opengmp-poc01-redis-1   1.53%     5.445MiB / 768MiB    0.71%     1.52MB / 1MB    172kB / 926kB   6
+used_memory:1769824
+aof_current_size:363212
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 20 32 279231 279231 279231
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1  8 28 180091 180091 180091
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47515	.local/server.log
+4664	.local/vload-20261223T090157-3410007
+ticks 1798016522927667308 100
+cpu 3409084 (java) 6289
+cpu 3410236 (worker) 4
+cpu 3410237 (worker) 5
+    PID ELAPSED     TIME   RSS %CPU
+3410236       4 00:00:00 16300  0.8
+3410237       4 00:00:00 16372  1.0
+2026-12-23T09:02:03,139018581+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      31 00:01:03 632100 202
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 155905K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 87 young (89088K), 20 survivors (20480K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O          BLOCK I/O       PIDS
+b64d1a422145   opengmp-poc01-es-1      1.10%     1.667GiB / 2.25GiB   74.09%    361kB / 257kB    49.2kB / 14MB   224
+8e495d8b0e2a   opengmp-poc01-redis-1   1.78%     5.703MiB / 768MiB    0.74%     1.6MB / 1.03MB   188kB / 950kB   6
+used_memory:1767232
+aof_current_size:364580
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 20 32 279231 279231 279231
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1  8 28 180091 180091 180091
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47515	.local/server.log
+6716	.local/vload-20261223T090157-3410007
+ticks 1798016525928230068 100
+cpu 3409084 (java) 6481
+cpu 3410236 (worker) 7
+cpu 3410237 (worker) 7
+    PID ELAPSED     TIME   RSS %CPU
+3410236       7 00:00:00 17476  0.8
+3410237       7 00:00:00 17580  0.8
+2026-12-23T09:02:06,203632051+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      34 00:01:04 661000 189
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 188832K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 100 young (102400K), 9 survivors (9216K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O           BLOCK I/O         PIDS
+b64d1a422145   opengmp-poc01-es-1      35.93%    1.684GiB / 2.25GiB   74.86%    474kB / 327kB     49.2kB / 15.4MB   228
+8e495d8b0e2a   opengmp-poc01-redis-1   1.66%     5.762MiB / 768MiB    0.75%     1.81MB / 1.09MB   213kB / 1.16MB    6
+used_memory:1828992
+aof_current_size:479127
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 24 11 387842 387842 387842
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1 20 14 384493 384493 384493
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47820	.local/server.log
+20543	.local/vload-20261223T090157-3410007
+ticks 1798016529718199964 100
+cpu 3409084 (java) 6608
+cpu 3410236 (worker) 15
+cpu 3410237 (worker) 15
+    PID ELAPSED     TIME   RSS %CPU
+3410236      11 00:00:00 17740  1.2
+3410237      11 00:00:00 17972  1.2
+2026-12-23T09:02:09,931189027+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      37 00:01:06 678084 174
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 198500K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 109 young (111616K), 9 survivors (9216K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O           BLOCK I/O         PIDS
+b64d1a422145   opengmp-poc01-es-1      13.40%    1.686GiB / 2.25GiB   74.94%    494kB / 341kB     49.2kB / 16.6MB   228
+8e495d8b0e2a   opengmp-poc01-redis-1   1.86%     5.57MiB / 768MiB     0.73%     2.05MB / 1.23MB   254kB / 1.27MB    6
+used_memory:1826000
+aof_current_size:514863
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 26 13 387842 387842 387842
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1 20 18 384493 384493 384493
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47820	.local/server.log
+26455	.local/vload-20261223T090157-3410007
+ticks 1798016533440689926 100
+cpu 3409084 (java) 6696
+cpu 3410236 (worker) 22
+cpu 3410237 (worker) 22
+    PID ELAPSED     TIME   RSS %CPU
+3410236      15 00:00:00 17912  1.4
+3410237      15 00:00:00 18096  1.4
+2026-12-23T09:02:13,665842276+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      41 00:01:06 679944 160
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 205156K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 116 young (118784K), 9 survivors (9216K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O           BLOCK I/O         PIDS
+b64d1a422145   opengmp-poc01-es-1      15.49%    1.689GiB / 2.25GiB   75.09%    552kB / 378kB     49.2kB / 17.8MB   228
+8e495d8b0e2a   opengmp-poc01-redis-1   1.37%     5.555MiB / 768MiB    0.72%     2.17MB / 1.29MB   270kB / 1.37MB    6
+used_memory:1855352
+aof_current_size:550600
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 30  8 413463 413463 413463
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1 20 20 384493 384493 384493
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47820	.local/server.log
+32367	.local/vload-20261223T090157-3410007
+ticks 1798016538398663375 100
+cpu 3409084 (java) 6842
+cpu 3410236 (worker) 32
+cpu 3410237 (worker) 32
+    PID ELAPSED     TIME   RSS %CPU
+3410236      20 00:00:00 18504  1.5
+3410237      20 00:00:00 18244  1.5
+2026-12-23T09:02:18,583843483+00:00
+    PID ELAPSED     TIME   RSS %CPU
+3409084      46 00:01:08 683432 147
+3409084:
+garbage-first heap   total reserved 1572864K, committed 262144K, used 214094K [0x00000000a0000000, 0x0000000100000000)
+ region size 1024K, 124 young (126976K), 9 survivors (9216K)
+CONTAINER ID   NAME                    CPU %     MEM USAGE / LIMIT    MEM %     NET I/O           BLOCK I/O         PIDS
+b64d1a422145   opengmp-poc01-es-1      4.29%     1.691GiB / 2.25GiB   75.16%    565kB / 388kB     49.2kB / 18.8MB   229
+8e495d8b0e2a   opengmp-poc01-redis-1   1.85%     6.047MiB / 768MiB    0.79%     2.42MB / 1.47MB   319kB / 1.48MB    6
+used_memory:1842168
+aof_current_size:566929
+yellow open p01_task_log-000001 ulN3pJsGSVOOQkqW_GCulA 5 1  0  0   1135   1135   1135
+yellow open p01_message-000001  30HfT3j2TjaQR_weIn4blg 5 1  0  0   1135   1135   1135
+yellow open p01_task-000001     xbPrUQuZSaOWD6y_jGaeTg 5 1 32 12 570593 570593 570593
+yellow open p01_workflow-000001 i3qzTVtJSeeUTkg7FQZBng 5 1 20 24 480260 480260 480260
+yellow open p01_event-000001    LLFT8a0OSSiDyr517qK06A 5 1  0  0   1135   1135   1135
+47820	.local/server.log
+111090	.local/vload-20261223T090157-3410007

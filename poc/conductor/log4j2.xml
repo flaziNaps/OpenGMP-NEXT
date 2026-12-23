@@ -1,0 +1,10 @@
+<Configuration status="WARN">
+  <Appenders>
+    <RollingFile name="p01" fileName="server.log" filePattern="server-%i.log.gz">
+      <PatternLayout pattern="%d{ISO8601} [%t] %-5p %c - %m%n"/>
+      <Policies><SizeBasedTriggeringPolicy size="10 MB"/></Policies>
+      <DefaultRolloverStrategy max="3"/>
+    </RollingFile>
+  </Appenders>
+  <Loggers><Root level="info"><AppenderRef ref="p01"/></Root></Loggers>
+</Configuration>
