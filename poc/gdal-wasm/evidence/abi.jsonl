@@ -1,0 +1,2 @@
+{"browser":"149.0.7827.55","path":"web/dist/gdal3WebAssembly.wasm","core":true,"imports":330,"first":{"module":"a","name":"a","kind":"function"}}
+{"browser":"149.0.7827.55","path":".lab/extension-gdal-standalone-wasi/dist/gdal.wasm","core":false,"error":"CompileError: WebAssembly.compile(): expected version 01 00 00 00, found 0d 00 01 00 @+4"}

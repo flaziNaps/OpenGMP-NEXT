@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>地形坡度 · OpenGMP</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5ef;color:#143c34;font:16px/1.6 system-ui,sans-serif}
+main{width:min(760px,92%);margin:6vh auto}header{display:flex;align-items:center;justify-content:space-between;color:#357169;letter-spacing:.07em}
+h1{font-size:2.4rem;letter-spacing:.04em;margin:.4em 0 .15em}p{margin:0 0 1.2em;color:#44635b}
+section{padding:24px;background:white;border:1px solid #d4dfd6;border-radius:14px}
+input{display:block;max-width:100%;margin:8px 0 24px;font:inherit}
+button,a,input::file-selector-button{font:inherit;cursor:pointer;background:#15574b;color:white;border:0;border-radius:7px;padding:9px 18px;margin-right:8px;text-decoration:none}
+button+button,input::file-selector-button{background:#dfeee9;color:#15574b}
+button:disabled{opacity:.45;cursor:default}a{display:inline-block;margin-top:12px}a[hidden]{display:none}
+output{display:block;margin:20px 0 0;font-weight:bold}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 monospace;margin:10px 0 0}
+footer{font-size:14px;margin-top:18px;color:#45665a}
+</style>
+<main>
+<header><strong>OpenGMP / 02A</strong><span>本机计算 · WebAssembly</span></header>
+<h1>地形坡度</h1>
+<p>Horn 3×3 · 波段 1 · 比例 1 · 角度制 · 不插值边缘</p>
+<section>
+<label>选择本机 DEM<input type="file" id="file" accept=".tif,.tiff"></label>
+<p>仅接受北向上、无旋转的单波段 Float32 米制投影 GeoTIFF。高程单位需标记为 m，NoData 为 −9999。非方形像元按各轴间距计算。</p>
+<button id="start" disabled>计算坡度</button><button id="cancel" disabled>取消并释放</button>
+<output id="state" aria-live="polite"></output>
+<pre id="info"></pre>
+<a id="tif" download="slope.tif" hidden>下载坡度 GeoTIFF</a>
+<a id="json" download="terrain.slope.json" hidden>下载实验 JSON</a>
+</section>
+<footer>文件保留在本机。取消会终止 Worker 并清除本页结果。输出为 Float32，外圈和 NoData 邻域均设为 −9999。</footer>
+</main>
+<script type="module" src="/main.ts"></script>
+</html>

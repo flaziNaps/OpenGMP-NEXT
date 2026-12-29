@@ -1,0 +1,707 @@
+{
+  "run_id": "r02",
+  "tool": "terrain.slope",
+  "version": "0.1",
+  "options": "slope -of GTiff -b 1 -alg Horn -s 1",
+  "unit": "degree",
+  "edges": false,
+  "nodata": -9999,
+  "inputs": {
+    "source": {
+      "path": ".lab/source.tif",
+      "sha256": "0ef5f2cd935b20dac2bbe96e0402e1e9fc67a631b2efb9c82493e42c133fab84",
+      "bytes": 41541372,
+      "raw": 51840000,
+      "shape": [
+        3600,
+        3600
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:4326",
+      "bounds": [
+        -120.00013888888888,
+        37.00013888888889,
+        -119.00013888888888,
+        38.00013888888889
+      ],
+      "nodata": null,
+      "transform": [
+        -120.00013888888888,
+        0.0002777777777777778,
+        0.0,
+        38.00013888888889,
+        0.0,
+        -0.0002777777777777778
+      ],
+      "unit": [
+        null
+      ],
+      "compression": "DEFLATE"
+    },
+    "rise0": {
+      "path": ".lab/fixtures/rise0.tif",
+      "sha256": "032d19f3cf00601d1b7d766c792a987b492f44f9a0ca10183b680175e66acde5",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "rise1": {
+      "path": ".lab/fixtures/rise1.tif",
+      "sha256": "f66f756f81c0635e1f1522396c3d0df3bd689e059d80e53472a341586518b613",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "rise5": {
+      "path": ".lab/fixtures/rise5.tif",
+      "sha256": "76ee930d4ce7fb5258b26954b42bb45981bafd237b3ff89291c33bca9fda7d0c",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "rise10": {
+      "path": ".lab/fixtures/rise10.tif",
+      "sha256": "4af210e99d5679a645b9001c26f7cdbc15e545c3e482fb9dd96bb72a4b18d25d",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "rise20": {
+      "path": ".lab/fixtures/rise20.tif",
+      "sha256": "5b1c64247a610387017b9adc304ad1b746dd9a16c0e204af11f6ca6235dbc0a1",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "north": {
+      "path": ".lab/fixtures/north.tif",
+      "sha256": "63ed68eca35150aa46c8cc065c007be1b318874411487c20023347353e2f4b60",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "hole": {
+      "path": ".lab/fixtures/hole.tif",
+      "sha256": "f90864cc496625b3f6198009014b6919443df759d847cc939cac08f3bd350835",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194830.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -10.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "rectangle": {
+      "path": ".lab/fixtures/rectangle.tif",
+      "sha256": "b40d76d1a05c1185a7eb3132b1a2dcd17c6df9d41c4d4aa503503eaca62162ae",
+      "bytes": 1638,
+      "raw": 1156,
+      "shape": [
+        17,
+        17
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4194660.0,
+        255170.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        10.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -20.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "S": {
+      "path": ".lab/fixtures/S.tif",
+      "sha256": "2d26ba0ea1f2d02f94d631fa7bc58bf4a95402c005fffeff079d327baf4a66ef",
+      "bytes": 4197858,
+      "raw": 4194304,
+      "shape": [
+        1024,
+        1024
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4164280.0,
+        285720.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        30.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -30.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "M": {
+      "path": ".lab/fixtures/M.tif",
+      "sha256": "339aa7d429efb9d235fdd294f97c5efc4eb669653e3845f00263ea513fe4cd59",
+      "bytes": 67133922,
+      "raw": 67108864,
+      "shape": [
+        4096,
+        4096
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        4072120.0,
+        377880.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        30.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -30.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "L": {
+      "path": ".lab/fixtures/L.tif",
+      "sha256": "2cd49b764dad7e3b29760127a0f37c8132ddceab516a3d5acbfe8774bb52f1de",
+      "bytes": 268485090,
+      "raw": 268435456,
+      "shape": [
+        8192,
+        8192
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        3949240.0,
+        500760.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        30.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -30.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    },
+    "XL": {
+      "path": ".lab/fixtures/XL.tif",
+      "sha256": "ad2d4d247c316e06a81b0eb33f97cbe5cf99d7f595e77ee849b7988a41295bb4",
+      "bytes": 1073873378,
+      "raw": 1073741824,
+      "shape": [
+        16384,
+        16384
+      ],
+      "dtype": [
+        "float32"
+      ],
+      "crs": "EPSG:32611",
+      "bounds": [
+        255000.0,
+        3703480.0,
+        746520.0,
+        4195000.0
+      ],
+      "nodata": -9999.0,
+      "transform": [
+        255000.0,
+        30.0,
+        0.0,
+        4195000.0,
+        0.0,
+        -30.0
+      ],
+      "unit": [
+        "m"
+      ],
+      "compression": "none"
+    }
+  },
+  "image_id": "sha256:54fa5ffd0e62c3b808a75d425b243505a7959dfdd60e0b42826f53375167916c",
+  "routes": {
+    "native": {
+      "S": {
+        "first_s": 0.062077040784060955,
+        "next_median_min_max_s": [
+          0.05962649779394269,
+          0.05692228488624096,
+          0.05977086815983057
+        ],
+        "peak_mib": 56.38671875,
+        "n": 4,
+        "max": null,
+        "rmse": null
+      },
+      "M": {
+        "first_s": 0.4368053930811584,
+        "next_median_min_max_s": [
+          0.4150488362647593,
+          0.41012883000075817,
+          0.4376985761336982
+        ],
+        "peak_mib": 112.3046875,
+        "n": 4,
+        "max": null,
+        "rmse": null
+      },
+      "L": {
+        "first_s": 1.4914844147861004,
+        "next_median_min_max_s": [],
+        "peak_mib": 116.234375,
+        "n": 1,
+        "max": null,
+        "rmse": null
+      },
+      "XL": {
+        "first_s": 6.184805659111589,
+        "next_median_min_max_s": [],
+        "peak_mib": 112.5,
+        "n": 1,
+        "max": null,
+        "rmse": null
+      }
+    },
+    "web": {
+      "S": {
+        "first_s": 0.4385922190000001,
+        "next_median_min_max_s": [
+          0.45093031400000017,
+          0.3137168109999993,
+          0.793074439
+        ],
+        "peak_mib": 644.875,
+        "n": 4,
+        "max": 0,
+        "rmse": 0
+      },
+      "M": {
+        "first_s": 2.4983615389999994,
+        "next_median_min_max_s": [
+          2.402458357000003,
+          2.208307911,
+          2.865050241000001
+        ],
+        "peak_mib": 1097.859375,
+        "n": 4,
+        "max": 0,
+        "rmse": 0
+      },
+      "L": {
+        "first_s": 6.603305987,
+        "next_median_min_max_s": [],
+        "peak_mib": 1629.80078125,
+        "n": 1,
+        "max": 0,
+        "rmse": 0
+      },
+      "XL": {
+        "first_s": 21.535299063,
+        "next_median_min_max_s": [],
+        "peak_mib": 4753.31640625,
+        "n": 1,
+        "max": 0,
+        "rmse": 0
+      }
+    },
+    "wasi": {
+      "S": {
+        "first_s": 0.3252148372121155,
+        "next_median_min_max_s": [
+          0.3141732681542635,
+          0.3130025980062783,
+          0.3296987907961011
+        ],
+        "peak_mib": 368.83203125,
+        "n": 4,
+        "max": 7.62939453125e-06,
+        "rmse": 1.4758775376466583e-06
+      },
+      "M": {
+        "first_s": 0.6282590967603028,
+        "next_median_min_max_s": [
+          0.6262908237986267,
+          0.6246138671413064,
+          0.6348434602841735
+        ],
+        "peak_mib": 368.80859375,
+        "n": 4,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.0205402426346e-07
+      },
+      "L": {
+        "first_s": 1.5491495509631932,
+        "next_median_min_max_s": [],
+        "peak_mib": 368.80859375,
+        "n": 1,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.013963831593519e-07
+      },
+      "XL": {
+        "first_s": 5.213944198098034,
+        "next_median_min_max_s": [],
+        "peak_mib": 368.80859375,
+        "n": 1,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.01591474845969e-07
+      }
+    },
+    "docker": {
+      "S": {
+        "first_s": 0.6491936407983303,
+        "next_median_min_max_s": [
+          0.6785276280716062,
+          0.629866098985076,
+          0.6959029599092901
+        ],
+        "peak_mib": 300.00390625,
+        "n": 4,
+        "max": 7.62939453125e-06,
+        "rmse": 1.4758775376466583e-06
+      },
+      "M": {
+        "first_s": 1.0173645908944309,
+        "next_median_min_max_s": [
+          1.0302971289493144,
+          1.0253964108414948,
+          1.068780321162194
+        ],
+        "peak_mib": 300.328125,
+        "n": 4,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.0205402426346e-07
+      },
+      "L": {
+        "first_s": 1.997853774111718,
+        "next_median_min_max_s": [],
+        "peak_mib": 495.046875,
+        "n": 1,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.013963831593519e-07
+      },
+      "XL": {
+        "first_s": 6.1099159508012235,
+        "next_median_min_max_s": [],
+        "peak_mib": 953.671875,
+        "n": 1,
+        "max": 5.7220458984375e-06,
+        "rmse": 8.01591474845969e-07
+      }
+    },
+    "container": {
+      "S": {
+        "first_s": 0.37458224780857563,
+        "next_median_min_max_s": [
+          0.3838082873262465,
+          0.33450477896258235,
+          0.4014059524051845
+        ],
+        "peak_mib": 9.27734375,
+        "n": 4,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "M": {
+        "first_s": 0.7430979567579925,
+        "next_median_min_max_s": [
+          0.7737761111930013,
+          0.7723085288889706,
+          0.8054170771501958
+        ],
+        "peak_mib": 141.015625,
+        "n": 4,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "L": {
+        "first_s": 1.9737930833362043,
+        "next_median_min_max_s": [],
+        "peak_mib": 338.78515625,
+        "n": 1,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "XL": {
+        "first_s": 6.730495159048587,
+        "next_median_min_max_s": [],
+        "peak_mib": 953.671875,
+        "n": 1,
+        "max": 0.0,
+        "rmse": 0.0
+      }
+    }
+  },
+  "artifacts": {
+    ".lab/sys/usr/bin/gdaldem": {
+      "bytes": 14640,
+      "sha256": "4f1e8399bd172d38115ee2cb1b709d7ce53bc991cc84205a1754cc979a5c38cd"
+    },
+    ".lab/sys/usr/lib/x86_64-linux-gnu/libgdal.so.34": {
+      "bytes": 24721008,
+      "sha256": "ea0cc2d10ca69e428cc4d70ea9c1e7e2f5af2108bc2339e7ed653f6508655ebb"
+    },
+    ".lab/sys/usr/lib/x86_64-linux-gnu/libproj.so.25": {
+      "bytes": 3929408,
+      "sha256": "7ef5e3f3876ad24b07c5c23ea904a48b012bb0bb0c2b3306acb6136b3589b73b"
+    },
+    ".lab/wasmtime": {
+      "bytes": 68834064,
+      "sha256": "7faa47e52e2d9e97b2856e7246e49256a7e683a9f633f82a56041329207b9750"
+    },
+    ".lab/extension-gdal-standalone-wasi/dist/gdal.wasm": {
+      "bytes": 61759852,
+      "sha256": "d828634b41bae7dfab573ee9a16cdd635694ab239432c67b82397a5fa999c0d4"
+    },
+    ".lab/chrome/chrome-headless-shell-linux64/chrome-headless-shell": {
+      "bytes": 189181152,
+      "sha256": "670ba079b75107746ba41abad131180a31a7c7219aa1bd4061fb471f4535d541"
+    },
+    ".lab/r02/web/offline.png": {
+      "bytes": 95475,
+      "sha256": "86389d7012d8d43a7699899f9bf14314343e472003137a409836f802d2631404"
+    },
+    "web/dist/assets/index-DdV1tEe9.js": {
+      "bytes": 2543,
+      "sha256": "1ce75cabe62182a49d5b985dc3e8bf3d28c48f9a490fc9ca42797d8ab27bd53a"
+    },
+    "web/dist/assets/worker-BFtyozCz.js": {
+      "bytes": 2373,
+      "sha256": "925707b790bb787c958cd70d1deb2fdbd60afd832a22435f1d176445f26470d7"
+    },
+    "web/dist/gdal3.js": {
+      "bytes": 191138,
+      "sha256": "ec11ced2b626f9738015c3c4e9f3d670d00213a9083c5a06074d39624e6e8921"
+    },
+    "web/dist/gdal3WebAssembly.data": {
+      "bytes": 11595145,
+      "sha256": "e473e1e9f20af114bbb491d9cf7ef154986708a7ec763b22181c5e5f012f889e"
+    },
+    "web/dist/gdal3WebAssembly.wasm": {
+      "bytes": 28219835,
+      "sha256": "350eec4ce9ae4bc10bcafd8621463e057abdbb8f8372f0d8e0af06e6b8561835"
+    },
+    "web/dist/index.html": {
+      "bytes": 2459,
+      "sha256": "392d5556af026694b84d98a6791faf465c56dff478cbdd2ac105ab58b5f0d60c"
+    }
+  }
+}

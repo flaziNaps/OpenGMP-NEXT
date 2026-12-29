@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+source env.sh
+export npm_config_cache="$PWD/.lab/npm"
+id=${2:-repeat}
+[[ $id =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+run=.lab/$id
+install_lab() {
+    mkdir -p -m 700 .lab
+    mkdir -p .lab/chrome
+    while read -r sha file url; do
+        if ! test -f ".lab/$file"; then
+            curl -fSL --max-time 900 --retry 2 "$url" -o ".lab/$file.part"
+            echo "$sha  .lab/$file.part" | sha256sum -c
+            mv ".lab/$file.part" ".lab/$file"
+        fi
+        echo "$sha  .lab/$file" | sha256sum -c
+    done <downloads.lock
+    timeout 900 ./ubuntu.sh
+    PYTHONPATH=.lab/pip.whl timeout 900 python3 -m pip install --disable-pip-version-check --only-binary=:all: \
+        --no-cache-dir --require-hashes --target .lab/py -r requirements.lock
+    for name in extension-gdal-standalone-wasi extension-gdal gdal3.js; do
+        mkdir -p ".lab/$name"
+        tar xzf ".lab/$name.tgz" --strip-components=1 -C ".lab/$name"
+    done
+    tar xf .lab/wt.tar.xz --strip-components=1 -C .lab wasmtime-v52.0.1-x86_64-linux/wasmtime
+    unzip -qo .lab/chrome/shell.zip -d .lab/chrome
+    .lab/chrome/chrome-headless-shell-linux64/chrome-headless-shell --version
+    .lab/wasmtime --version
+    ./native.sh gdalinfo --version
+    ./native.sh gdalinfo --formats | grep GTiff
+    mkdir -p web/public .lab/cache
+    printf '[cache]\ndirectory = "%s/.lab/cache"\n' "$PWD" >.lab/cache.toml
+    cp .lab/gdal3.js/dist/package/{gdal3.js,*.wasm,*.data} web/public/
+    (cd web && timeout 600 npm ci --ignore-scripts --no-audit --no-fund && timeout 120 npm run build)
+}
+case ${1:-} in
+    setup) install_lab ;;
+    data) timeout 300 python3 fixtures.py ;;
+    host)
+        mkdir -p "$run"
+        mkdir "$run/warm" "$run/warm/in" "$run/warm/out"
+        cp .lab/fixtures/rise1.tif "$run/warm/in/dem.tif"
+        chmod 444 "$run/warm/in/dem.tif"
+        chmod 555 "$run/warm/in"
+        /usr/bin/time -v timeout 180 ./wasi.sh "$run/warm/in" "$run/warm/out" slope /inputs/dem.tif /outputs/slope.tif \
+            -of GTiff -b 1 -alg Horn -s 1 >"$run/warm/log" 2>&1
+        python3 bench.py "$id" native wasi ;;
+    docker)
+        [[ -d $run/native && ! -e $run/image.id ]]
+        ./docker.sh
+        cp .lab/image.id "$run/image.id"
+        python3 bench.py "$id" docker container ;;
+    abi)
+        timeout 120 node web/abi.mjs >"$run/abi.jsonl"
+        if timeout 120 .lab/wasmtime run -C cache=n -W max-memory-size=536870912 web/dist/gdal3WebAssembly.wasm >"$run/emscripten.txt" 2>&1; then
+            echo '请重新评估 ABI 结论'
+            exit 1
+        fi
+        grep 'unknown import' "$run/emscripten.txt" ;;
+    serve) exec node web/serve.mjs ;;
+    web) timeout 1800 node web/test.mjs "$id" ;;
+    gis) timeout 150 ./gis.sh "$id" >"$run/grass.txt" 2>"$run/grass.log" ;;
+    check)
+        timeout 1200 python3 -u validate.py "$id"
+        timeout 240 python3 check_controls.py "$id"
+        python3 summary.py "$id" ;;
+    clean)
+        # 仅清理显式指定、已完成且可核对归属的运行目录，保留依赖、输入及 Docker 镜像。
+        [[ $# == 2 && ! -L .lab && ! -L $run && -f $run/summary.json ]]
+        python3 - "$run" "$id" <<'PY'
+from pathlib import Path
+import json,shutil,sys
+root=Path(sys.argv[1])
+if json.loads((root/'summary.json').read_text())['run_id'] != sys.argv[2]:
+    raise SystemExit('运行标识不符')
+for p in root.glob("warm/in"):
+    if not p.is_symlink():
+        p.chmod(0o755)
+shutil.rmtree(root)
+PY
+        ;;
+    *) echo '用法 ./poc {setup|data|host|docker|abi|serve|web|gis|check|clean} [run_id]' >&2; exit 2 ;;
+esac

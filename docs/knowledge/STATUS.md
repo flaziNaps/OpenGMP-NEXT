@@ -51,6 +51,7 @@
 | Platform 通用资产、案例、过程 | 仅有工程骨架 | [Platform](../../internal/platform/) 下 asset、cases、process 仅占位 |
 | Task | 仅有工程骨架 | [入口](../../cmd/task/main.go) 为空，编排见 Q06 |
 | Conductor PoC-01 | `8e42373` 独立验收有限制通过（PASS WITH LIMITATIONS） | 据负责人提供的独立验收摘要，动态编排、传参和步骤恢复通过，正常持卷重启后 95 个工作流逐 ID 比对无差异。默认集成测试跳过 98 项。另见[开发自测](../../poc/conductor/ROUND2.md)、[复跑手册](../../poc/conductor/README.md)及[限制与待决事项](OPEN-QUESTIONS.md#工作流与执行q06) |
+| GDAL PoC-02A | `7afc3da` 后工作区开发自测，待评审 | [报告及限制](../../poc/gdal-wasm/REPORT.md)与[复跑入口](../../poc/gdal-wasm/README.md)。真实 1024² DSM 在 Native、无头 Chromium、Linux WASI、Docker WASI 和 Docker Native 对照中通过。更大样本为合成压力图，容器默认输出上限会截断 M，WASI 冷启动触及默认内存上限。未接入 Runner，阶段决定见 [Q06](OPEN-QUESTIONS.md#工作流与执行q06) |
 | Compute | 部分实现 | [入口](../../cmd/compute/main.go) 为空，已有内部[交付](#data-access)与[运行时](#compute-runtime)，无常驻巡检或任务提交 API |
 
 ## 按产品编号查

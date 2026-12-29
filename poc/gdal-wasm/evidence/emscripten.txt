@@ -1,0 +1,8 @@
+Error: failed to run main module `web/dist/gdal3WebAssembly.wasm`
+
+Caused by:
+    0: failed to instantiate "web/dist/gdal3WebAssembly.wasm"
+    1: unknown import: `a::a` has not been defined
+
+Command exited with non-zero status 1
+17.10 s 745060 KiB exit 1

@@ -1,0 +1,110 @@
+{
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/assets/index-DdV1tEe9.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/assets/worker-BFtyozCz.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.data",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.wasm",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/assets/worker-BFtyozCz.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.data",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.wasm",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/assets/worker-BFtyozCz.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.data",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.wasm",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/assets/worker-BFtyozCz.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3.js",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.data",
+      "offline": false
+    },
+    {
+      "method": "GET",
+      "path": "/gdal3WebAssembly.wasm",
+      "offline": false
+    }
+  ],
+  "controls": [
+    "失败 · Error: 无法打开 GeoTIFF",
+    "失败 · Error: 不符合米制 DEM 输入要求或超出 16384 像元边长",
+    {
+      "cancel": "L",
+      "after": {
+        "rss": 760876,
+        "cpu": 52.14
+      }
+    },
+    "recovery S matched"
+  ],
+  "headless": true,
+  "version": "149.0.7827.55",
+  "cutAfter": 6,
+  "passed": true
+}

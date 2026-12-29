@@ -1,0 +1,90 @@
+{
+  "docker-cold": "'.lab/r02/docker/cold.tif' not recognized as being in a supported file format.",
+  "docker-cold-2GB": {
+    "passed": true,
+    "valid": 1044484,
+    "nodata": 4092,
+    "mask_diff": 0,
+    "reference_mask_diff": 0,
+    "invalid": 0,
+    "max": 7.62939453125e-06,
+    "mae": 9.682664269389734e-07,
+    "rmse": 1.4758775376466583e-06,
+    "worst": {
+      "row": 1,
+      "col": 876,
+      "value": 46.20683288574219,
+      "expected": 46.206825256347656
+    },
+    "over": 0,
+    "ratio": 0.0
+  },
+  "docker-default-M": "Read failed. See previous exception for details.",
+  "docker-cancel": {
+    "passed": true,
+    "valid": 66988239,
+    "nodata": 120625,
+    "mask_diff": 0,
+    "reference_mask_diff": 0,
+    "invalid": 0,
+    "max": 5.7220458984375e-06,
+    "mae": 5.784347822382186e-07,
+    "rmse": 8.013963831593519e-07,
+    "worst": {
+      "row": 5799,
+      "col": 3335,
+      "value": 16.0986270904541,
+      "expected": 16.098621368408203
+    },
+    "over": 0,
+    "ratio": 0.0
+  },
+  "docker-cancel-XL": {
+    "passed": false,
+    "valid": 0,
+    "nodata": 268435456,
+    "mask_diff": 268018403,
+    "reference_mask_diff": 0,
+    "invalid": 0,
+    "max": null,
+    "mae": null,
+    "rmse": null,
+    "worst": null,
+    "over": null,
+    "ratio": null
+  },
+  "container-default-M": "Read failed. See previous exception for details.",
+  "container-cancel": {
+    "passed": true,
+    "valid": 66988239,
+    "nodata": 120625,
+    "mask_diff": 0,
+    "reference_mask_diff": 0,
+    "invalid": 0,
+    "max": 0.0,
+    "mae": 0.0,
+    "rmse": 0.0,
+    "worst": {
+      "row": 1,
+      "col": 2,
+      "value": 19.470605850219727,
+      "expected": 19.470605850219727
+    },
+    "over": 0,
+    "ratio": 0.0
+  },
+  "container-cancel-XL": {
+    "passed": false,
+    "valid": 0,
+    "nodata": 268435456,
+    "mask_diff": 268018403,
+    "reference_mask_diff": 0,
+    "invalid": 0,
+    "max": null,
+    "mae": null,
+    "rmse": null,
+    "worst": null,
+    "over": null,
+    "ratio": null
+  }
+}
