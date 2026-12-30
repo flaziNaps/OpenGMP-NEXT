@@ -25,7 +25,9 @@ Git 仓库是主要事实来源。先确定任务和版本，再选一条路径�
 | 单节点 Compute Runtime | [运行边界](../adr/0011-compute-runtime.md) → [安全恢复](../adr/0014-runtime-recovery.md) → [实现与测试](STATUS.md#compute-runtime) | [配置](../../README.md#计算运行时)、[重连与回收](../../README.md#重连与回收)、[05-A 历史](STATUS.md#runtime-module) |
 | 数据库初始化与升级 | [选择来源](../../README.md#数据库初始化与升级) → [切换与回退](../../README.md#离线切换与回退) | [脚本](../../scripts/migrate)、[结构检查](../../migrations/baseline/check.sql)、[交付基线](../../migrations/baseline/delivery.sql) |
 | 测试与恢复演练 | [模式及依赖](../../README.md#测试) → [恢复专项](../../README.md#数据库恢复专项) | [测试脚本](../../scripts/test)、[恢复脚本](../../scripts/test-delivery-restore) |
-| 计算、独立建模空间与工作流 | [平台级待评审方向](OPEN-QUESTIONS.md#平台级待评审方向) | [服务边界](../adr/0002-services.md)、[两条建模路线](../adr/0006-project-types.md) |
+| 人工与智能体建模、Engine | [ADR-0015 协同边界](../adr/0015-agent-modeling.md) → [两类工作流术语](GLOSSARY.md#科研建模与计算工作流) | [项目类型](../adr/0006-project-types.md)、[独立建模与 Web、Studio](OPEN-QUESTIONS.md#平台级待评审方向)、[Q28 协同](OPEN-QUESTIONS.md#科研建模与计算资源评审) |
+| 论文模型接入与科研复现 | [真实部署与重算目标](PAPER-MODELS.md) → [候选论文及材料](PAPER-MODELS.md#候选案例) | [现有资源限制](STATUS.md#资源配置与执行边界)、[Q15–Q28 待评审事项](OPEN-QUESTIONS.md#科研建模与计算资源评审) |
+| 工作流逻辑计算空间与按需分配 | [ADR-0016 长期原则与候选策略](../adr/0016-workflow-resources.md) → [编排与调度职责](../adr/0016-workflow-resources.md#逻辑职责) | [服务分工](../adr/0002-services.md)、[Q06 实验结论与冻结范围](OPEN-QUESTIONS.md#工作流与执行q06)、[Conductor PoC-01 与 GDAL PoC-02A 状态](STATUS.md#按模块查) |
 | 数据关系与实现核对 | [来源分支](../../scripts/migrate) → [迁移](../../migrations/) → 对应模块的 repository | [单元测试](../../test/unit/)、[HTTP 集成测试](../../test/integration/platform/)中的预期行为 |
 | 开发与评审 | [AGENTS.md](../../AGENTS.md) → [规范索引](../standards/index.md) | [风格](../standards/guide.md)、[Go 风格决策](../standards/decisions.md)、[最佳实践](../standards/best-practices.md)、[评审](../standards/eng-practices/review/index.md) |
 

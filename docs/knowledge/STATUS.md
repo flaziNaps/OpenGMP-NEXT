@@ -32,6 +32,20 @@
 
 [内部包](../../internal/compute/runtime/runtime.go)面向可信调用方。v3 独立根按[准备发布边界](../adr/0014-runtime-recovery.md)恢复。重连只核查和重计，不重放执行或续接崩溃前计时器。见[操作与限制](../../README.md#重连与回收)、[准备故障](../../test/integration/compute/prepare_linux_test.go)和[清理矩阵](../../test/integration/compute/cleanup_matrix_linux_test.go)。输出仅本地保留，正式入库未实现。
 
+### 资源配置与执行边界
+
+以下是 `b44a690` 的源码与[环境模板](../../.env.example)静态核对，未新增运行或验收证据。容量中的 MB、GB 用十进制，MiB 用二进制。模板只列出部分 Runtime 配置，未列项见 [Defaults 与 Validate](../../internal/compute/runtime/runtime.go)、[LoadConfig](../../internal/compute/runtime/config.go) 和[部署约束](../../README.md#部署和配置)。
+
+| 层次 | 可配置的默认值 | 当前实现的边界 |
+| --- | --- | --- |
+| Platform [文件](../../internal/platform/config/file.go)与[交付](../../internal/platform/config/config.go) | 单文件 800 MB、用户文件容量 10 GB、同节点单票 5 GB | [签发](../../internal/platform/access/repository.go)按目标副本累计逻辑字节，选择数与展开份数各限 2000。项目用量仅统计，三种限额相互独立 |
+| Compute [暂存](../../internal/compute/runtime/budget_linux.go) | 单份 800 MB、单次 1000 份及 5 GB、实例 10 GB | 输入与模型共享预算，目录另计开销，还查实例条目、可用块、inode 和安全余量。[清单预检](../../internal/compute/access/client.go)通过仍可能暂存失败 |
+| Runtime [容器规格](../../internal/compute/runtime/sandbox_linux.go) | 默认 1 核、1 GB、128 PID，管理员可调的单容器 Max 默认为 4 核、8 GB、512 PID | 默认规格和每次申请均须逐项满足当前 Max，Max 另受代码校验范围限制。每实例 `MaxRunning` 固定为 4，无 GPU 选项 |
+| Runtime 工作与输出 | 工作目录 64 MiB，临时目录与共享内存各 16 MiB，输出文件上限 64 MiB | 容量由部署配置控制。`Spec.Output` 仅允许一个预声明的本地输出文件，调大上限不能支持多文件回存 |
+| [Exec](../../internal/compute/runtime/stream_linux.go) 与 [Runner](../../internal/compute/access/runner.go) | 计算超时 5 分钟 | 限制 Exec 和 Runner 的 Create 至 Wait，交付准备与独立清退另计。直接使用 Runtime 时由上层控制主进程期限 |
+
+现有能力限于单节点执行、限额与恢复。未实现工作流逻辑计算空间、统一计算资源池、弹性调度、GPU 分配、分布式资源管理、多节点科研计算调度、完整模型训练或智能体集成。参见[长期原则](../adr/0016-workflow-resources.md)和[论文案例目标](PAPER-MODELS.md)。
+
 ### 数据库与测试
 
 [初始化与升级](../../README.md#数据库初始化与升级)使用 [scripts/migrate](../../scripts/migrate)，新库走[现行基线](../../migrations/baseline/delivery.sql)，旧库先[排空与备份](../../README.md#离线切换与回退)。见[升级测试](../../test/integration/platform/delivery_upgrade_test.go)、[四种测试模式](../../README.md#测试)及[独立数据库恢复专项](../../README.md#数据库恢复专项)。
@@ -71,7 +85,7 @@
 | R05 | 规划中 | 可复用 W04 后端，未实现资源中心入口、跳转或预览页面 |
 | H01、H02、H03、H04、H05、H06、H07 | 规划中 | Harness 实际建模过程未见实现 |
 | G01、G02、G03、G04、G05、G06、G07、G08、G09 | 规划中 | GEE 工作空间与工作流未见实现 |
-| C01、C02 | 规划中 | 案例列表与详情仅有产品描述 |
+| C01、C02 | 规划中 | 案例列表与详情仅有产品描述。[论文模型真实部署](PAPER-MODELS.md)另需实际重算，候选案例尚未接入 |
 | W02、W05、W06、W07 | 规划中 | 个人资产入口与管理，边界见 Q07 |
 | W03、X03 | 部分实现 | [私有模型](../../接口文档.md#私有模型)支持版本管理、发布与查看项目引用。缺个人页面、模型构建、镜像和输入输出绑定 |
 | W04 | 部分实现 | [私有文件](../../接口文档.md#私有文件)支持个人文件列表、元信息、改名、下载与持久化。[Data](../../接口文档.md#科研数据集)支持数据集列表、来源与元信息管理、项目引用。缺项目文件导入流程、预览和资产页面 |
